@@ -168,6 +168,17 @@ class RevertCommandTest extends BikeSharingWebTestCase
             'Missed standId and lock code'
         );
 
+        $rent = $this->client->getContainer()->get(DbInterface::class)->query(
+            'SELECT id FROM history WHERE userId = :userId AND bikeNum = :bikeNum AND action = :action
+             ORDER BY id DESC LIMIT 1',
+            [
+                'userId' => $user['userId'],
+                'bikeNum' => self::BIKE_NUMBER,
+                'action' => 'RENT',
+            ]
+        )->fetchAssoc();
+        $this->assertSame($rent['id'], $history[2]['pairActionId'], 'Revert is not linked to the cancelled rent');
+
         $notCalledListeners = $this->client->getContainer()->get('event_dispatcher')->getNotCalledListeners();
         foreach ($notCalledListeners as $listener) {
             if ($listener['stub'] === 'closure(BikeRevertEvent $event)') {
