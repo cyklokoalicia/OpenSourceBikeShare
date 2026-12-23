@@ -396,28 +396,37 @@ class HistoryRepository
      */
     public function findUserTripHistory(int $userId, int $limit = 10): array
     {
+        // The return recorded as closing the rental wins, whoever wrote it; unpaired returns are matched by guess.
         $rows = $this->db->query(
             "SELECT
               h.bikeNum AS bikeNumber,
               h.time AS rentTime,
-              (SELECT r.time FROM history r
-               WHERE r.userId = h.userId AND r.bikeNum = h.bikeNum
-                 AND r.action IN (:returnAction, :forceReturnAction) AND r.time >= h.time
-               ORDER BY r.time ASC, r.id ASC LIMIT 1) AS returnTime,
-              (SELECT s.standName FROM history r
-               LEFT JOIN stands s ON s.standId = r.parameter
-               WHERE r.userId = h.userId AND r.bikeNum = h.bikeNum
-                 AND r.action IN (:returnAction2, :forceReturnAction2) AND r.time >= h.time
-               ORDER BY r.time ASC, r.id ASC LIMIT 1) AS standName,
+              c.time AS returnTime,
+              s.standName,
               (SELECT s2.standName FROM history r2
                LEFT JOIN stands s2 ON s2.standId = r2.parameter
                WHERE r2.bikeNum = h.bikeNum
                  AND r2.action IN (:returnAction3, :forceReturnAction3) AND r2.time < h.time
                ORDER BY r2.time DESC, r2.id DESC LIMIT 1) AS fromStandName
-            FROM history h
-            WHERE h.userId = :userId AND h.action IN (:rentAction, :forceRentAction)
-            ORDER BY h.time DESC, h.id DESC
-            LIMIT :limit",
+            FROM (
+              SELECT t.id, t.bikeNum, t.time,
+                COALESCE(
+                  (SELECT p.id FROM history p
+                   WHERE p.pairActionId = t.id AND p.action IN (:returnAction, :forceReturnAction)
+                   ORDER BY p.time ASC, p.id ASC LIMIT 1),
+                  (SELECT r.id FROM history r
+                   WHERE r.userId = t.userId AND r.bikeNum = t.bikeNum AND r.pairActionId IS NULL
+                     AND r.action IN (:returnAction2, :forceReturnAction2) AND r.time >= t.time
+                   ORDER BY r.time ASC, r.id ASC LIMIT 1)
+                ) AS closingId
+              FROM history t
+              WHERE t.userId = :userId AND t.action IN (:rentAction, :forceRentAction)
+              ORDER BY t.time DESC, t.id DESC
+              LIMIT :limit
+            ) h
+            LEFT JOIN history c ON c.id = h.closingId
+            LEFT JOIN stands s ON s.standId = c.parameter
+            ORDER BY h.time DESC, h.id DESC",
             [
                 'userId' => $userId,
                 'rentAction' => Action::RENT->value,

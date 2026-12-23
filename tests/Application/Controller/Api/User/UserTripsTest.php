@@ -5,12 +5,26 @@ declare(strict_types=1);
 namespace BikeShare\Test\Application\Controller\Api\User;
 
 use BikeShare\App\Security\UserProvider;
+use BikeShare\Db\DbInterface;
+use BikeShare\Enum\Action;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\HttpFoundation\Request;
 
 class UserTripsTest extends BikeSharingWebTestCase
 {
     private const USER_PHONE_NUMBER = '421951111111';
+    private const HOLDER_PHONE_NUMBER = '421951222222';
+    private const BIKE_NUMBER = 999999;
+
+    protected function tearDown(): void
+    {
+        $this->client->getContainer()->get(DbInterface::class)->query(
+            'DELETE FROM history WHERE bikeNum = :bikeNum',
+            ['bikeNum' => self::BIKE_NUMBER]
+        );
+
+        parent::tearDown();
+    }
 
     public function testTripsReturnsArray(): void
     {
@@ -57,5 +71,103 @@ class UserTripsTest extends BikeSharingWebTestCase
     {
         $this->client->request(Request::METHOD_GET, '/api/v1/me/trips');
         $this->assertResponseStatusCodeSame(401);
+    }
+
+    public function testAHandoverCompletionDoesNotEndTheNewHoldersTrip(): void
+    {
+        $time = $this->insertHandover();
+
+        $trip = $this->requestTrip(self::HOLDER_PHONE_NUMBER);
+
+        $this->assertSame($time->modify('+30 minutes')->format('Y-m-d H:i:s'), $trip['returnTime']);
+        $this->assertSame('STAND2', $trip['standName']);
+    }
+
+    public function testATripClosedByAnAdminShowsItsRealEnd(): void
+    {
+        $time = $this->insertHandover();
+
+        $trip = $this->requestTrip(self::USER_PHONE_NUMBER);
+
+        $this->assertSame($time->format('Y-m-d H:i:s'), $trip['returnTime']);
+        $this->assertSame('STAND1', $trip['standName']);
+    }
+
+    public function testALegacyUnpairedReturnStillEndsTheTrip(): void
+    {
+        $time = new \DateTimeImmutable('-1 day');
+        $userId = $this->getUserId(self::USER_PHONE_NUMBER);
+        $this->insertHistory($userId, Action::RENT, '1234', $time);
+        $this->insertHistory($userId, Action::RETURN, '2', $time->modify('+10 minutes'));
+
+        $trip = $this->requestTrip(self::USER_PHONE_NUMBER);
+
+        $this->assertSame($time->modify('+10 minutes')->format('Y-m-d H:i:s'), $trip['returnTime']);
+        $this->assertSame('STAND2', $trip['standName']);
+    }
+
+    /**
+     * A rider's rental ended by an admin taking the bike over, with the missing completion added afterwards.
+     *
+     * @return \DateTimeImmutable the moment of the handover
+     */
+    private function insertHandover(): \DateTimeImmutable
+    {
+        $time = new \DateTimeImmutable('-1 day');
+        $riderId = $this->getUserId(self::USER_PHONE_NUMBER);
+        $holderId = $this->getUserId(self::HOLDER_PHONE_NUMBER);
+
+        $riderRentId = $this->insertHistory($riderId, Action::RENT, '1234', $time->modify('-1 hour'));
+        $holderRentId = $this->insertHistory($holderId, Action::FORCE_RENT, '1234', $time);
+        $this->insertHistory($holderId, Action::FORCE_RETURN, '1', $time, $riderRentId);
+        $this->insertHistory($holderId, Action::RETURN, '2', $time->modify('+30 minutes'), $holderRentId);
+
+        return $time;
+    }
+
+    private function insertHistory(
+        int $userId,
+        Action $action,
+        string $parameter,
+        \DateTimeImmutable $time,
+        ?int $pairActionId = null,
+    ): int {
+        $db = $this->client->getContainer()->get(DbInterface::class);
+        $db->query(
+            'INSERT INTO history (userId, bikeNum, action, parameter, time, pairActionId)
+             VALUES (:userId, :bikeNum, :action, :parameter, :time, :pairActionId)',
+            [
+                'userId' => $userId,
+                'bikeNum' => self::BIKE_NUMBER,
+                'action' => $action->value,
+                'parameter' => $parameter,
+                'time' => $time->format('Y-m-d H:i:s'),
+                'pairActionId' => $pairActionId,
+            ]
+        );
+
+        return (int)$db->getLastInsertId();
+    }
+
+    private function getUserId(string $phoneNumber): int
+    {
+        return $this->client->getContainer()->get(UserProvider::class)->loadUserByIdentifier($phoneNumber)->getUserId();
+    }
+
+    /** @return array<string, mixed> the only trip the user made on the test bike */
+    private function requestTrip(string $phoneNumber): array
+    {
+        $user = $this->client->getContainer()->get(UserProvider::class)->loadUserByIdentifier($phoneNumber);
+        $this->client->loginUser($user);
+
+        $this->client->request(Request::METHOD_GET, '/api/v1/me/trips');
+        $this->assertResponseIsSuccessful();
+        $trips = array_values(array_filter(
+            $this->decodeApiResponseData(),
+            static fn(array $trip): bool => (int)$trip['bikeNumber'] === self::BIKE_NUMBER
+        ));
+        $this->assertCount(1, $trips);
+
+        return $trips[0];
     }
 }
