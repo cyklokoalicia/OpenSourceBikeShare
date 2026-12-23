@@ -126,7 +126,19 @@ abstract class AbstractRentSystem implements RentSystemInterface
 
         $newCode = $this->codeGenerator->generate();
 
-        $this->bikeRepository->assignToUser($bikeId, $userId, $newCode);
+        $isAssigned = $this->bikeRepository->assignToUser($bikeId, $userId, $newCode, onlyIfFree: !$force);
+        if (!$force && !$isAssigned) {
+            // Another request took the bike after it was checked above.
+            $bike = $this->bikeRepository->findItem($bikeId);
+            if ($bike['userId'] == $userId) {
+                return $this->error(
+                    'bike.rent.error.already_rented_by_current_user',
+                    ['bikeNumber' => $bikeId, 'currentCode' => $bike['currentCode']]
+                );
+            }
+
+            return $this->error('bike.rent.error.already_rented', ['bikeNumber' => $bikeId]);
+        }
 
         $this->historyRepository->addItem(
             $userId,
@@ -181,7 +193,11 @@ abstract class AbstractRentSystem implements RentSystemInterface
 
         $currentCode = $bike['currentCode'];
 
-        $this->bikeRepository->returnToStand($bikeId, $standId, $force ? null : $userId);
+        $isReturned = $this->bikeRepository->returnToStand($bikeId, $standId, $force ? null : $userId);
+        if (!$force && !$isReturned) {
+            // Another request returned the bike first: it has already been charged and recorded.
+            return $this->error('bike.return.error.no_rented_bikes');
+        }
 
         $userNote = null;
         if ($note) {

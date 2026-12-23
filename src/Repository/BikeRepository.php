@@ -111,7 +111,10 @@ class BikeRepository
                 ]
             )->fetchAssoc();
 
-            $bike['rentTime'] = date('d/m H:i', strtotime((string) $historyInfo['time']));
+            // A concurrent rent assigns the bike before it writes the history row.
+            if ($historyInfo !== null) {
+                $bike['rentTime'] = date('d/m H:i', strtotime((string) $historyInfo['time']));
+            }
         }
 
         return $bike;
@@ -327,23 +330,30 @@ class BikeRepository
         );
     }
 
-    public function assignToUser(int $bikeNum, int $userId, string $newCode): void
+    public function assignToUser(int $bikeNum, int $userId, string $newCode, bool $onlyIfFree = false): bool
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :userId, currentCode = :newCode, currentStand = NULL
-             WHERE bikeNum = :bikeNum',
+        $sql = 'UPDATE bikes SET currentUser = :userId, currentCode = :newCode, currentStand = NULL
+             WHERE bikeNum = :bikeNum';
+        if ($onlyIfFree) {
+            $sql .= ' AND COALESCE(currentUser, 0) = 0';
+        }
+
+        $result = $this->db->query(
+            $sql,
             [
                 'userId' => $userId,
                 'newCode' => $newCode,
                 'bikeNum' => $bikeNum,
             ]
         );
+
+        return $result->rowCount() > 0;
     }
 
-    public function returnToStand(int $bikeNum, int $standId, ?int $userId = null): void
+    public function returnToStand(int $bikeNum, int $standId, ?int $userId = null): bool
     {
         if ($userId !== null) {
-            $this->db->query(
+            $result = $this->db->query(
                 'UPDATE bikes SET currentUser = NULL, currentStand = :standId
                  WHERE bikeNum = :bikeNum AND currentUser = :userId',
                 [
@@ -353,7 +363,7 @@ class BikeRepository
                 ]
             );
         } else {
-            $this->db->query(
+            $result = $this->db->query(
                 'UPDATE bikes SET currentUser = NULL, currentStand = :standId WHERE bikeNum = :bikeNum',
                 [
                     'standId' => $standId,
@@ -361,6 +371,8 @@ class BikeRepository
                 ]
             );
         }
+
+        return $result->rowCount() > 0;
     }
 
     public function revertToStand(int $bikeNum, int $standId, string $code): void
