@@ -30,6 +30,14 @@ class SecurityController extends AbstractController
 {
     private const PASSWORD_RESET_LIFETIME_MINUTES = 60;
 
+    public function __construct(
+        private readonly UserProvider $userProvider,
+        private readonly NotifierInterface $notifier,
+        private readonly PasswordResetRepository $passwordResetRepository,
+        private readonly TranslatorInterface $translator
+    ) {
+    }
+
     public function login(AuthenticationUtils $authenticationUtils): Response
     {
         if ($this->getUser() !== null) {
@@ -56,20 +64,16 @@ class SecurityController extends AbstractController
 
     public function resetPassword(
         Request $request,
-        NotifierInterface $notifier,
-        UserProvider $userProvider,
         PhonePurifierInterface $phonePurifier,
-        PasswordResetRepository $passwordResetRepository,
         RateLimiterFactory $passwordResetIpLimiter,
-        RateLimiterFactory $passwordResetNumberLimiter,
-        TranslatorInterface $translator
+        RateLimiterFactory $passwordResetNumberLimiter
     ): Response {
         $form = $this->createForm(ResetPasswordRequestFormType::class);
         $form->handleRequest($request);
 
         if ($form->isSubmitted() && $form->isValid()) {
             if (!$passwordResetIpLimiter->create($request->getClientIp())->consume()->isAccepted()) {
-                $this->addFlash('error', $translator->trans('password.reset.too_many'));
+                $this->addFlash('error', $this->translator->trans('password.reset.too_many'));
 
                 return $this->redirectToRoute('reset_password');
             }
@@ -83,17 +87,17 @@ class SecurityController extends AbstractController
             // The per-number limit is consumed for unknown numbers too, so the two cases cannot be told apart.
             if ($passwordResetNumberLimiter->create($number)->consume()->isAccepted()) {
                 try {
-                    $user = $userProvider->loadUserByIdentifier($number);
+                    $user = $this->userProvider->loadUserByIdentifier($number);
                 } catch (UserNotFoundException) {
                     $user = null;
                 }
                 if ($user instanceof User) {
-                    $this->mailResetLink($user, $passwordResetRepository, $notifier);
+                    $this->mailResetLink($user);
                 }
             }
 
             // The same answer whether or not the number is registered, so it cannot be used to find accounts.
-            $this->addFlash('success', $translator->trans('password.reset.requested'));
+            $this->addFlash('success', $this->translator->trans('password.reset.requested'));
 
             return $this->redirectToRoute('reset_password');
         }
@@ -104,20 +108,17 @@ class SecurityController extends AbstractController
     public function resetPasswordConfirm(
         string $token,
         Request $request,
-        UserProvider $userProvider,
-        PasswordResetRepository $passwordResetRepository,
         RefreshTokenRepository $refreshTokenRepository,
-        UserPasswordHasherInterface $passwordHasher,
-        TranslatorInterface $translator
+        UserPasswordHasherInterface $passwordHasher
     ): Response {
-        $userId = $passwordResetRepository->findUserIdByToken($token);
+        $userId = $this->passwordResetRepository->findUserIdByToken($token);
         if (is_null($userId)) {
-            return $this->invalidResetLink($translator);
+            return $this->invalidResetLink();
         }
         try {
-            $user = $userProvider->loadUserById($userId);
+            $user = $this->userProvider->loadUserById($userId);
         } catch (UserNotFoundException) {
-            return $this->invalidResetLink($translator);
+            return $this->invalidResetLink();
         }
 
         $form = $this->createForm(ChangePasswordFormType::class, null, ['require_current_password' => false]);
@@ -125,17 +126,17 @@ class SecurityController extends AbstractController
 
         if ($form->isSubmitted() && $form->isValid()) {
             // Claim the link before changing anything: of two concurrent submissions only one gets past here.
-            if (!$passwordResetRepository->consume($token)) {
-                return $this->invalidResetLink($translator);
+            if (!$this->passwordResetRepository->consume($token)) {
+                return $this->invalidResetLink();
             }
-            $userProvider->upgradePassword(
+            $this->userProvider->upgradePassword(
                 $user,
                 $passwordHasher->hashPassword($user, $form->get('plainPassword')->getData())
             );
             // Whoever knew the old password may hold an app session: it ends with the reset.
             $refreshTokenRepository->revokeAllForUser($user->getUserId());
 
-            $this->addFlash('success', $translator->trans('password.reset.done'));
+            $this->addFlash('success', $this->translator->trans('password.reset.done'));
 
             return $this->redirectToRoute('login');
         }
@@ -147,16 +148,13 @@ class SecurityController extends AbstractController
         return $response;
     }
 
-    private function mailResetLink(
-        User $user,
-        PasswordResetRepository $passwordResetRepository,
-        NotifierInterface $notifier
-    ): void {
+    private function mailResetLink(User $user): void
+    {
         $token = bin2hex(random_bytes(32));
-        $passwordResetRepository->save($user->getUserId(), $token, self::PASSWORD_RESET_LIFETIME_MINUTES);
+        $this->passwordResetRepository->save($user->getUserId(), $token, self::PASSWORD_RESET_LIFETIME_MINUTES);
 
         $names = preg_split("/[\s,]+/", $user->getUsername());
-        $notifier->notify(
+        $this->notifier->notify(
             new Notification(
                 NotificationType::PasswordReset,
                 new TranslatableMessage('Password reset'),
@@ -177,9 +175,9 @@ class SecurityController extends AbstractController
         );
     }
 
-    private function invalidResetLink(TranslatorInterface $translator): Response
+    private function invalidResetLink(): Response
     {
-        $this->addFlash('error', $translator->trans('password.reset.invalid_link'));
+        $this->addFlash('error', $this->translator->trans('password.reset.invalid_link'));
 
         return $this->redirectToRoute('reset_password');
     }
