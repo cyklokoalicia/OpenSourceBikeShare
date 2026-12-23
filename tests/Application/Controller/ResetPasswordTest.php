@@ -37,6 +37,8 @@ class ResetPasswordTest extends BikeSharingWebTestCase
 
     private string $originalPasswordHash;
     private string $originalMail;
+    /** @var array{userId: int, number: string, password: string}|null */
+    private ?array $namesake = null;
 
     protected function setUp(): void
     {
@@ -68,6 +70,13 @@ class ResetPasswordTest extends BikeSharingWebTestCase
             ]
         );
         $this->client->getContainer()->get(PasswordResetRepository::class)->deleteByUserId(self::USER_ID);
+        if ($this->namesake !== null) {
+            $db->query(
+                'UPDATE users SET number = :number, password = :password WHERE userId = :userId',
+                $this->namesake
+            );
+            $this->namesake = null;
+        }
 
         parent::tearDown();
     }
@@ -119,6 +128,35 @@ class ResetPasswordTest extends BikeSharingWebTestCase
         $this->client->request(Request::METHOD_GET, $resetPath);
         $this->assertResponseRedirects('/resetPassword', null, 'A used link does not work again');
         $this->assertFlash('error', 'password.reset.invalid_link');
+    }
+
+    public function testResetLeavesAnotherUserWithTheSameNumberAlone(): void
+    {
+        $this->requestReset(self::USER_PHONE_NUMBER);
+        $resetPath = $this->resetPathFromMail();
+        // users.number is not unique: give a second account the number of the one being reset.
+        $db = $this->client->getContainer()->get(DbInterface::class);
+        $row = $db->query(
+            'SELECT userId, number, password FROM users WHERE number = :number',
+            ['number' => self::ADMIN_PHONE_NUMBER]
+        )->fetchAssoc();
+        $this->namesake = $row;
+        $db->query(
+            'UPDATE users SET number = :number WHERE userId = :userId',
+            ['number' => self::USER_PHONE_NUMBER, 'userId' => $row['userId']]
+        );
+
+        $this->setNewPasswordThroughTheLink($resetPath);
+
+        $this->assertResponseRedirects('/login');
+        $this->assertNotSame($this->originalPasswordHash, $this->readPasswordHash());
+        $this->assertSame(
+            $row['password'],
+            $this->client->getContainer()->get(DbInterface::class)->query(
+                'SELECT password FROM users WHERE userId = :userId',
+                ['userId' => $row['userId']]
+            )->fetchAssoc()['password']
+        );
     }
 
     public function testThePageWithTheTokenIsNotReportedToAnalytics(): void

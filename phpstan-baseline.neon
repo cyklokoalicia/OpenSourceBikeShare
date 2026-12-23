@@ -27,7 +27,7 @@ parameters:
 		-
 			message: '#^Call to an undefined method Symfony\\Component\\Security\\Core\\User\\PasswordAuthenticatedUserInterface\:\:getNumber\(\)\.$#'
 			identifier: method.notFound
-			count: 2
+			count: 1
 			path: src/App/Security/UserProvider.php
 
 		-

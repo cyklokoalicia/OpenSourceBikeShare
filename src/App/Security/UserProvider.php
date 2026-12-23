@@ -120,16 +120,18 @@ class UserProvider implements UserProviderInterface, PasswordUpgraderInterface
      */
     public function upgradePassword(PasswordAuthenticatedUserInterface $user, string $newHashedPassword): void
     {
+        // By id: users.number is not unique, so matching on it would overwrite other accounts too.
+        $userId = $user->getUserId();
         $this->db->query(
-            'UPDATE users SET password = :newHashedPassword WHERE number = :number',
+            'UPDATE users SET password = :newHashedPassword WHERE userId = :userId',
             [
                 'newHashedPassword' => $newHashedPassword,
-                'number' => $user->getNumber()
+                'userId' => $userId
             ]
         );
 
         $user = new User(
-            $user->getUserId(),
+            $userId,
             $user->getNumber(),
             $user->getEmail(),
             $newHashedPassword,
