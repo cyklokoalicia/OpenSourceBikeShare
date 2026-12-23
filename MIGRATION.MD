@@ -85,14 +85,23 @@ it logs "Error creating SMS connector" and silently drops every outgoing SMS.
 
 ## Rental history pairs
 
-Fill missing `pairActionId` values and normalize unambiguous reverse links across the full history:
+`app:migrate_rental_history` links returns to their rentals, inserts missing returns and deletes invalid
+rows, across the full history. Deploy the 2.0 code first and run the command on it, not before the deploy.
+
+Before the first run:
+
+- back up the `history` table;
+- look at the preview and decide whether the rules below suit your data;
+- choose a quiet time, when few bikes are rented or returned. If a row changes meanwhile, the command stops
+  and can be rerun.
 
 ```bash
 docker compose exec web php bin/console app:migrate_rental_history --dry-run -v
 docker compose exec web php bin/console app:migrate_rental_history
 ```
 
-Optionally use `--bike=6` to migrate one bike; `-v` includes event IDs and skip reasons.
+Optionally use `--bike=6` to migrate one bike; rows without a bike are then left alone.
+`-v` includes event IDs, inserted rows and skip reasons.
 Repeated return links are cleared only when an existing adjacent pair proves the rental
 was already closed. Backward links from starts are cleared when the previous pair or
 the start's own unique closing pair confirms the relationship. The summary counts both separately.
@@ -100,38 +109,37 @@ Returns pointing to a previous, already closed rental are reassigned only when t
 start, holder, timestamps and references confirm the new pair. Reassignments are counted separately.
 Verified legacy REVERT restoration records are reported separately and lose their rental links;
 REVERT points to the canceled start when it is unambiguous. Backward links on interrupted starts
-are cleared without inventing their missing completions. Existing pairs with reversed insertion order
+are cleared; a missing return is inserted only by the rules below. Existing pairs with reversed insertion order
 are retained only when their timestamps, holder and unique references agree.
 Initial returns, parked returns, unpaired REVERTs and empty service actions have distinct report categories.
-Existing unique RENT/RETURN pairs from 2014, before November 12, are normalized to FORCERETURN
+Existing unique RENT/RETURN pairs from 2014, before November 12 (UTC), are normalized to FORCERETURN
 when the return actor differs from the renter. Only the return's action changes for this rule;
 its user, time and pairActionId remain intact. Normalizations have a separate summary counter.
-Without a reviewed repair file, other rules change only `pairActionId` and do not synthesize missing events.
-Uncertain links remain unchanged.
+Uncertain links remain unchanged. Returns that were inserted later than newer rentals are recognized by their pairs.
 The command can be rerun after interruption; it does not change bike state, charges or notifications.
 
+Missing returns are inserted and invalid rows are deleted by these rules:
 
-For reviewed insertions and deletions, keep the JSON repair file as the recovery archive and run:
-```bash
-php bin/console app:migrate_rental_history --repairs=/path/to/repairs.json --dry-run -v
-php bin/console app:migrate_rental_history --repairs=/path/to/repairs.json
-```
-The version-1 file contains `delete` entries (`reason`, complete original `event`, and `keep` for
-`duplicate_start`) and `insert` entries (complete original `start` and `next`, plus the closing
-`event` without an ID). `insert` entries may also carry the review notes `reason`,
-`station_source`, `time_is_inferred` and `received_id`, which are not read. Supported deletion reasons are `duplicate_start`, `failed_qr_return`,
-and `unknown_action`. A top-level `description` text is allowed. Times are UTC.
+1. A rental was never closed and an admin force-rented the bike: a `FORCERETURN` is inserted with the
+   admin and the time of the forced rent, at the stand where the unclosed rental started.
+2. The same user rented the same bike twice within 2 seconds: the first `RENT` is deleted, but only if
+   nothing closes it or refers to it. The last one stays with its lock code and its return.
+3. A rental was never closed and the next event is an ordinary `RENT`: a `RETURN` by the first renter is
+   inserted, at the time and the stand where the next rental started.
+4. A `RETURN` of bike 0, left by failed QR returns of old versions, is deleted.
+5. A row of a bike with an empty action is deleted. Rows with an empty action and bike 0 stay.
 
-The whole file is validated first, before any database access: an unknown key, a missing field
-or an invalid ID stops the command and names the entry. Originals are then checked before any
-writes. A well-formed entry whose row is already gone, or whose completion already exists, is
-skipped, so reruns are safe; the output counts these separately as "already applied", in preview
-and apply alike. A mistyped ID of a deletion looks the same, so check these counters: on a first
-run both should be 0.
+Inserted times and stands are conventions, not recorded facts: nobody knows when and where the bike
+was really returned. The stand of a start is its recorded `standId`, otherwise the stand of the bike's
+previous return, also through several forced rents in a row. When an ordinary `RENT` follows an unclosed
+rental and has no recorded stand, its stand is unknown.
 
-The batch must have been reviewed against a database on which `app:migrate_rental_history` had
-already been run.
+Nothing is inserted when the stand or a user is unknown or the time goes backwards; with `-v` such starts
+are listed as `unknown_stand`, `unknown_holder` or `time_goes_backwards`. A rental without a next rental
+stays open. Rows of rules 4 and 5 that are linked to other events are not deleted.
 
-The retained duplicate keeps its latest code and existing closing links.
-Historical completions are recognized by their pairs even when inserted after newer rentals.
-Inferred completion times and origin stands are reconstruction conventions, not recovered physical returns.
+Every deleted row is printed completely as JSON, times in UTC. Save the output: with it a row can be restored.
+Run `SET time_zone = '+00:00';` in the same session before inserting it. A row with an empty action also needs
+`SET sql_mode = '';` there if the server is in strict mode.
+
+The summary has one counter per rule. A second run finds nothing to repair.

@@ -13,18 +13,20 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 
-#[AsCommand(name: 'app:migrate_rental_history', description: 'Fill and normalize unambiguous historical rental pairs')]
+#[AsCommand(
+    name: 'app:migrate_rental_history',
+    description: 'Link rentals in the history, insert missing returns and delete invalid rows',
+)]
 class MigrateRentalHistoryCommand extends Command
 {
     // Separate forced actions were introduced in November 2014 (5d64acd).
     private const LEGACY_RETURN_BEFORE = '2014-11-12 00:00:00';
-    private const HISTORY_FIELDS = [
-        'id', 'userId', 'bikeNum', 'time', 'action', 'parameter', 'standId', 'pairActionId',
-    ];
-    // Notes left by the review on completions; the command does not read them.
-    private const COMPLETION_ANNOTATIONS = ['reason', 'station_source', 'time_is_inferred', 'received_id'];
+    private const REPEATED_RENT_SECONDS = 2;
 
-    private array $reviewedDeletions = [];
+    private array $deletions = [];
+    private array $failedQrReturns = [];
+    private array $missingReturns = [];
+    private array $unrepairedStarts = [];
     private array $historicalCompletions = [];
     private array $historicalEndIds = [];
     private array $legacyForcedReturns = [];
@@ -45,14 +47,11 @@ class MigrateRentalHistoryCommand extends Command
     {
         $this
             ->addOption('bike', null, InputOption::VALUE_REQUIRED, 'Process only this bike number')
-            ->addOption(
-                'repairs',
-                null,
-                InputOption::VALUE_REQUIRED,
-                'JSON file containing reviewed repairs and original rows',
-            )
             ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Preview changes without modifying database')
-            ->setHelp('Scans the full history. Add -v for event IDs and skip reasons.');
+            ->setHelp(
+                'Scans the full history, corrects links, inserts missing returns and deletes invalid rows. '
+                . 'Look at --dry-run first; add -v for event IDs, inserted rows and skip reasons.',
+            );
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -68,47 +67,21 @@ class MigrateRentalHistoryCommand extends Command
 
         $apply = !(bool)$input->getOption('dry-run');
         $io->writeln($apply ? 'Migrating rental history.' : 'Previewing rental history; no changes will be written.');
-        $this->legacyForcedReturns = [];
-        $this->chainStarts = [];
-        $this->repeatedReturns = [];
-        $this->reassignedReturns = [];
-        $this->technicalEvents = [];
-        $this->technicalLinks = [];
-        $this->revertPairs = [];
-        $this->reorderedPairs = [];
-        $this->reviewedDeletions = [];
-        $this->historicalCompletions = [];
-        $this->historicalEndIds = [];
-        $repairs = $this->prepareReviewedRepairs($input->getOption('repairs'), $bikeNumber);
-        foreach ($repairs['delete'] as $row) {
-            $this->reviewedDeletions[(int)$row['id']] = true;
-            $output->writeln(sprintf('Delete reviewed history %d', $row['id']), OutputInterface::VERBOSITY_VERBOSE);
-            if ($apply) {
-                $this->deleteReviewedRow($row);
-            }
+        $this->deletions = [];
+        $this->failedQrReturns = [];
+        $this->missingReturns = [];
+        $this->unrepairedStarts = [];
+        // Rows are compared, copied and printed in UTC, whatever the server's timezone is.
+        $this->db->query("SET time_zone = '+00:00'");
+        $this->failedQrReturns = $this->findFailedQrReturns($bikeNumber);
+        $this->deletions = $this->findUnknownActions($bikeNumber);
+        $reverts = $this->analyzeLinks($bikeNumber);
+        // Without a repeated rent its neighbours become adjacent, which can change their links.
+        while (($repeatedRents = $this->findRepeatedRents($bikeNumber)) !== []) {
+            $this->deletions += $repeatedRents;
+            $reverts = $this->analyzeLinks($bikeNumber);
         }
-        foreach ($repairs['insert'] as $repair) {
-            $row = $repair['event'];
-            $this->historicalCompletions[(int)$row['pairActionId']] = $row;
-            $output->writeln(
-                sprintf('Restore %s -> rent %d at %s', $row['action'], $row['pairActionId'], $row['time']),
-                OutputInterface::VERBOSITY_VERBOSE,
-            );
-            if ($apply) {
-                $this->insertReviewedCompletion($repair);
-            }
-        }
-        $this->findHistoricalCompletions($bikeNumber);
-        $reverts = $this->findTechnicalRevertEvents($bikeNumber);
-        $this->repeatedReturns = $this->findRepeatedReturnLinks($bikeNumber);
-        $this->chainStarts = $this->findInterruptedStartLinks($bikeNumber);
-        $this->chainStarts += $this->findStartsWithOwnPair($bikeNumber);
-        $this->reassignedReturns = $this->findMislinkedReturns($bikeNumber);
-        $this->repeatedReturns += $this->findRepeatedReturnLinks($bikeNumber);
-        $this->chainStarts += $this->findStartsWithOwnPair($bikeNumber);
-        $this->chainStarts += $this->findChainStarts($bikeNumber);
-        $this->revertPairs = $this->findRevertPairs($reverts);
-        $this->legacyForcedReturns = $this->findLegacyForcedReturns($bikeNumber);
+        $this->findMissingReturns($bikeNumber);
         foreach ($this->legacyForcedReturns as $event) {
             $output->writeln(
                 sprintf(
@@ -226,8 +199,10 @@ class MigrateRentalHistoryCommand extends Command
                     in_array($start['action'] ?? null, [Action::RENT->value, Action::FORCE_RENT->value], true)
                     && !($start['afterRevert'] ?? false)
                     && !isset($this->historicalCompletions[$start['id']])
+                    && !isset($this->missingReturns[$start['id']])
                 ) {
-                    $this->skip($start, 'superseded_start', $skipped, $output);
+                    $reason = $this->unrepairedStarts[$start['id']] ?? 'superseded_start';
+                    $this->skip($start, $reason, $skipped, $output);
                 }
                 // Legacy REVERT writes an extra RENT/RETURN. Do not infer a trip from that pair.
                 if (($start['action'] ?? null) === Action::REVERT->value) {
@@ -247,9 +222,12 @@ class MigrateRentalHistoryCommand extends Command
                 }
             }
             if ($reason !== null) {
-                $this->skip($event, $reason, $skipped, $output);
+                if (!isset($this->failedQrReturns[$event['id']])) {
+                    $this->skip($event, $reason, $skipped, $output);
+                }
                 continue;
             }
+            unset($this->failedQrReturns[$event['id']]);
             if ($start['pairActionId'] === null && $event['pairActionId'] !== null) {
                 ++$unchanged;
                 continue;
@@ -280,14 +258,11 @@ class MigrateRentalHistoryCommand extends Command
             }
         }
 
+        $this->deletions += $this->failedQrReturns;
+        $this->applyRepairs($apply, $output);
+
         $io->table(['Result', 'Count'], [
-            [$apply ? 'Reviewed rows deleted' : 'Reviewed rows to delete', count($repairs['delete'])],
-            [
-                $apply ? 'Historical completions inserted' : 'Historical completions to insert',
-                count($repairs['insert']),
-            ],
-            ['Reviewed deletions already applied', $repairs['deleteApplied']],
-            ['Reviewed completions already applied', $repairs['insertApplied']],
+            ...$this->repairCounters($apply),
             ['Recognized historical completions', count($this->historicalCompletions)],
             [
                 $apply ? 'Legacy return actions normalized' : 'Legacy return actions to normalize',
@@ -315,270 +290,273 @@ class MigrateRentalHistoryCommand extends Command
         return Command::SUCCESS;
     }
 
-    private function prepareReviewedRepairs(?string $path, ?int $bikeNumber): array
+    /** Collects every link correction without writing; returns the recognized reverts. */
+    private function analyzeLinks(?int $bikeNumber): array
     {
-        $result = ['delete' => [], 'insert' => [], 'deleteApplied' => 0, 'insertApplied' => 0];
-        if ($path === null) {
-            return $result;
+        $this->legacyForcedReturns = [];
+        $this->chainStarts = [];
+        $this->repeatedReturns = [];
+        $this->reassignedReturns = [];
+        $this->technicalEvents = [];
+        $this->technicalLinks = [];
+        $this->revertPairs = [];
+        $this->reorderedPairs = [];
+        $this->historicalCompletions = [];
+        $this->historicalEndIds = [];
+        $this->findHistoricalCompletions($bikeNumber);
+        $reverts = $this->findTechnicalRevertEvents($bikeNumber);
+        $this->repeatedReturns = $this->findRepeatedReturnLinks($bikeNumber);
+        $this->chainStarts = $this->findInterruptedStartLinks($bikeNumber);
+        $this->chainStarts += $this->findStartsWithOwnPair($bikeNumber);
+        $this->reassignedReturns = $this->findMislinkedReturns($bikeNumber);
+        $this->repeatedReturns += $this->findRepeatedReturnLinks($bikeNumber);
+        $this->chainStarts += $this->findStartsWithOwnPair($bikeNumber);
+        $this->chainStarts += $this->findChainStarts($bikeNumber);
+        $this->revertPairs = $this->findRevertPairs($reverts);
+        $this->legacyForcedReturns = $this->findLegacyForcedReturns($bikeNumber);
+
+        return $reverts;
+    }
+
+    private function findFailedQrReturns(?int $bikeNumber): array
+    {
+        return $bikeNumber !== null ? [] : $this->findUnlinkedRows(
+            'h.bikeNum = 0 AND h.action = :action',
+            ['action' => Action::RETURN->value],
+            'failed QR return',
+        );
+    }
+
+    private function findUnknownActions(?int $bikeNumber): array
+    {
+        return $bikeNumber === null
+            ? $this->findUnlinkedRows("h.action = '' AND h.bikeNum <> 0", [], 'unknown action')
+            : $this->findUnlinkedRows(
+                "h.action = '' AND h.bikeNum = :bikeNum",
+                ['bikeNum' => $bikeNumber],
+                'unknown action',
+            );
+    }
+
+    /** A linked row may still be evidence for another event, so it is never offered for deletion. */
+    private function findUnlinkedRows(string $condition, array $params, string $rule): array
+    {
+        $rows = $this->db->query(
+            'SELECT h.* FROM history h
+             WHERE ' . $condition . ' AND (h.pairActionId IS NULL OR h.pairActionId = 0)
+               AND NOT EXISTS (SELECT 1 FROM history r WHERE r.pairActionId = h.id)
+             ORDER BY h.id',
+            $params,
+        )->fetchAllAssoc();
+        $deletions = [];
+        foreach ($rows as $row) {
+            $deletions[(int)$row['id']] = ['rule' => $rule, 'row' => $row];
         }
-        if (!is_file($path) || !is_readable($path)) {
-            throw new \RuntimeException('Cannot read the reviewed repairs file.');
+
+        return $deletions;
+    }
+
+    private function findRepeatedRents(?int $bikeNumber): array
+    {
+        $deletions = [];
+        foreach ($this->iterateInterruptedStarts($bikeNumber) as ['start' => $start, 'next' => $next]) {
+            if ((int)$start['pairActionId'] === 0 && $this->isRepeatedRent($start, $next)) {
+                $row = $this->db->query(
+                    'SELECT * FROM history WHERE id = :id',
+                    ['id' => $start['id']],
+                )->fetchAssoc();
+                $deletions[(int)$start['id']] = ['rule' => 'repeated rent', 'row' => $row];
+            }
         }
-        $plan = json_decode(file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
-        if (!is_array($plan) || ($plan['version'] ?? null) !== 1) {
-            throw new \RuntimeException('Unsupported reviewed repairs format.');
-        }
-        $this->assertPlanShape($plan);
-        // Reviewed snapshots use UTC even when the server's default timezone differs.
-        $this->db->query("SET time_zone = '+00:00'");
-        $seen = [];
-        foreach ($plan['delete'] ?? [] as $repair) {
-            $row = $repair['event'];
-            if ($bikeNumber !== null && (int)$row['bikeNum'] !== $bikeNumber) {
+
+        return $deletions;
+    }
+
+    private function findMissingReturns(?int $bikeNumber): void
+    {
+        foreach ($this->iterateInterruptedStarts($bikeNumber) as $interruption) {
+            ['start' => $start, 'next' => $next] = $interruption;
+            if ((int)$start['pairActionId'] !== 0 || $this->isRepeatedRent($start, $next)) {
                 continue;
             }
-            $id = (int)$row['id'];
-            if (isset($seen[$id])) {
-                throw new \RuntimeException('Duplicate reviewed deletion.');
-            }
-            $seen[$id] = true;
-            if ($this->readHistoryRow($id) === null) {
-                ++$result['deleteApplied'];
+            $forced = $next['action'] === Action::FORCE_RENT->value;
+            $stand = $forced ? $interruption['startStand'] : $interruption['nextStand'];
+            $reason = match (true) {
+                (int)$start['userId'] <= 0, (int)$next['userId'] <= 0 => 'unknown_holder',
+                $next['time'] < $start['time'] => 'time_goes_backwards',
+                $stand === null => 'unknown_stand',
+                default => null,
+            };
+            if ($reason !== null) {
+                $this->unrepairedStarts[(int)$start['id']] = $reason;
                 continue;
             }
-            $this->assertReviewedRow($row);
-            if (!in_array($row['pairActionId'], [null, 0], true) || $this->hasOtherReferences([$id], [])) {
-                throw new \RuntimeException(sprintf('History %d is referenced; cannot delete it.', $id));
-            }
-            if ($repair['reason'] === 'duplicate_start') {
-                $keep = $repair['keep'];
-                $this->assertReviewedRow($keep);
-                $seconds = strtotime($keep['time']) - strtotime($row['time']);
-                if (
-                    $row['action'] !== Action::RENT->value || $keep['action'] !== Action::RENT->value
-                    || (int)$row['bikeNum'] <= 0 || $row['bikeNum'] !== $keep['bikeNum']
-                    || (int)$row['userId'] <= 0 || $row['userId'] !== $keep['userId']
-                    || (int)$keep['id'] <= $id || $seconds < 0 || $seconds > 2
-                    || $keep['pairActionId'] !== null || $this->nextLifecycleId($row) !== (int)$keep['id']
-                ) {
-                    throw new \RuntimeException('The reviewed duplicate no longer matches its retained start.');
-                }
-            } elseif ($repair['reason'] === 'unknown_action') {
-                if ($row['action'] !== '') {
-                    throw new \RuntimeException('The reviewed unknown action is no longer empty.');
-                }
-            } elseif (
-                $repair['reason'] !== 'failed_qr_return' || (int)$row['bikeNum'] !== 0
-                || $row['action'] !== Action::RETURN->value
-            ) {
-                throw new \RuntimeException('Unsupported reviewed deletion.');
-            }
-            $result['delete'][] = $row;
+            $this->missingReturns[(int)$start['id']] = [
+                'userId' => $forced ? $next['userId'] : $start['userId'],
+                'bikeNum' => $start['bikeNum'],
+                'time' => $next['time'],
+                'action' => $forced ? Action::FORCE_RETURN->value : Action::RETURN->value,
+                'parameter' => (string)$stand,
+                'standId' => $stand,
+                'pairActionId' => (int)$start['id'],
+            ];
         }
-        $seen = [];
-        foreach ($plan['insert'] ?? [] as $repair) {
-            $row = $repair['event'];
-            $start = $repair['start'];
-            $next = $repair['next'];
-            if ($bikeNumber !== null && (int)$row['bikeNum'] !== $bikeNumber) {
-                continue;
-            }
-            $deletedIds = array_column($result['delete'], 'id');
-            if (in_array($start['id'], $deletedIds, true) || in_array($next['id'], $deletedIds, true)) {
-                throw new \RuntimeException('A completion cannot depend on a row scheduled for deletion.');
-            }
-            $startId = (int)$start['id'];
-            if (isset($seen[$startId])) {
-                throw new \RuntimeException('Duplicate reviewed completion.');
-            }
-            $seen[$startId] = true;
-            $this->assertReviewedRow($start);
-            $this->assertReviewedRow($next);
-            $validStart = in_array($start['action'], [Action::RENT->value, Action::FORCE_RENT->value], true);
-            $validNext = in_array($next['action'], [Action::RENT->value, Action::FORCE_RENT->value], true);
+    }
+
+    private function isRepeatedRent(array $start, array $next): bool
+    {
+        return $start['action'] === Action::RENT->value && $next['action'] === Action::RENT->value
+            && (int)$start['userId'] > 0 && (int)$start['userId'] === (int)$next['userId']
+            && abs(strtotime($next['time'] . ' UTC') - strtotime($start['time'] . ' UTC'))
+                <= self::REPEATED_RENT_SECONDS;
+    }
+
+    /**
+     * Yields starts that nothing refers to and that another start of the same bike follows directly.
+     *
+     * @return iterable<array{start: array, next: array, startStand: ?int, nextStand: ?int}>
+     */
+    private function iterateInterruptedStarts(?int $bikeNumber): iterable
+    {
+        $starts = [Action::RENT->value, Action::FORCE_RENT->value];
+        $returns = [Action::RETURN->value, Action::FORCE_RETURN->value];
+        $previous = [];
+        $stands = [];
+        foreach ($this->iterateEvents($bikeNumber) as $event) {
             if (
-                !$validStart || !$validNext || (int)$start['userId'] <= 0 || (int)$row['userId'] <= 0
-                || (int)$start['bikeNum'] <= 0 || $row['bikeNum'] !== $start['bikeNum']
-                || $row['bikeNum'] !== $next['bikeNum'] || $start['pairActionId'] !== null
-                || (int)$row['pairActionId'] !== $startId || (int)$next['id'] <= $startId
-                || $row['time'] < $start['time'] || $row['time'] > $next['time']
-                || !in_array($row['action'], [Action::RETURN->value, Action::FORCE_RETURN->value], true)
-                || ($row['action'] === Action::RETURN->value && $row['userId'] !== $start['userId'])
-                || $this->nextLifecycleId($start) !== (int)$next['id']
-                || (int)$row['standId'] <= 0 || (string)$row['standId'] !== $row['parameter']
+                Action::tryFrom($event['action']) !== null
+                && !in_array($event['action'], [...$starts, ...$returns, Action::REVERT->value], true)
             ) {
-                throw new \RuntimeException(sprintf('Invalid reviewed completion for history %d.', $startId));
-            }
-            $existing = $this->db->query(
-                'SELECT * FROM history WHERE pairActionId = :id',
-                ['id' => $startId],
-            )->fetchAllAssoc();
-            if ($existing !== []) {
-                if (count($existing) !== 1 || !$this->sameHistoryFields($row, $existing[0])) {
-                    throw new \RuntimeException(sprintf('History %d already has a different completion.', $startId));
-                }
-                ++$result['insertApplied'];
                 continue;
             }
-            $result['insert'][] = $repair;
-        }
-
-        return $result;
-    }
-
-    /** Checks the whole file, including entries already applied or excluded by --bike, without the database. */
-    private function assertPlanShape(array $plan): void
-    {
-        foreach (array_keys($plan) as $key) {
-            if (!in_array($key, ['version', 'description', 'delete', 'insert'], true)) {
-                throw new \RuntimeException(sprintf('Unknown reviewed repairs key "%s".', $key));
+            $isStart = in_array($event['action'], $starts, true);
+            if ($isStart && isset($this->reorderedPairs[$event['id']])) {
+                continue;
             }
-        }
-        if (array_key_exists('description', $plan) && !is_string($plan['description'])) {
-            throw new \RuntimeException('Reviewed repairs "description" must be a string.');
-        }
-        foreach (['delete', 'insert'] as $list) {
-            if (array_key_exists($list, $plan) && (!is_array($plan[$list]) || !array_is_list($plan[$list]))) {
-                throw new \RuntimeException(sprintf('Reviewed repairs "%s" must be a list.', $list));
+            $bikeId = (int)$event['bikeNum'];
+            $start = $previous[$bikeId] ?? null;
+            $event['service'] = ($start['action'] ?? null) === Action::REVERT->value
+                || isset($this->technicalEvents[$event['id']]);
+            $previous[$bikeId] = $event;
+            if (in_array($event['action'], $returns, true)) {
+                $stands[$bikeId] = $this->returnStand($event);
             }
-        }
-        foreach ($plan['delete'] ?? [] as $index => $repair) {
-            $name = sprintf('delete[%d]', $index);
-            $reason = $repair['reason'] ?? null;
-            $fields = $reason === 'duplicate_start' ? ['reason', 'event', 'keep'] : ['reason', 'event'];
-            $this->assertFields($repair, $fields, $name);
-            if (!in_array($reason, ['duplicate_start', 'failed_qr_return', 'unknown_action'], true)) {
-                throw new \RuntimeException(sprintf('%s has an unsupported reason.', $name));
+            if (!$isStart || $event['service']) {
+                continue;
             }
-            $this->assertOriginalShape($repair['event'], $name . '.event');
-            if ($reason === 'duplicate_start') {
-                $this->assertOriginalShape($repair['keep'], $name . '.keep');
+            $interrupted = in_array($start['action'] ?? null, $starts, true);
+            $startStand = $stands[$bikeId] ?? null;
+            if ($interrupted && isset($this->historicalCompletions[$start['id']])) {
+                $stands[$bikeId] = $this->returnStand($this->historicalCompletions[$start['id']]);
+            } elseif ($interrupted && $event['action'] === Action::RENT->value) {
+                // The bike was returned in between, nobody knows where; only a handover keeps the stand.
+                $stands[$bikeId] = null;
             }
-        }
-        foreach ($plan['insert'] ?? [] as $index => $repair) {
-            $name = sprintf('insert[%d]', $index);
-            $this->assertFields($repair, ['start', 'next', 'event'], $name, self::COMPLETION_ANNOTATIONS);
-            $this->assertOriginalShape($repair['start'], $name . '.start');
-            $this->assertOriginalShape($repair['next'], $name . '.next');
-            $this->assertCompletionShape($repair['event'], $name . '.event');
-        }
-    }
-
-    private function assertFields(mixed $value, array $fields, string $name, array $optional = []): void
-    {
-        $actual = is_array($value) ? array_keys($value) : [];
-        if (array_diff($fields, $actual) !== [] || array_diff($actual, $fields, $optional) !== []) {
-            throw new \RuntimeException(sprintf('%s must contain exactly: %s.', $name, implode(', ', $fields)));
-        }
-    }
-
-    private function assertOriginalShape(mixed $row, string $name): void
-    {
-        $this->assertFields($row, self::HISTORY_FIELDS, $name);
-        foreach ($row as $field => $value) {
-            $valid = match ($field) {
-                'id' => is_int($value) && $value > 0,
-                'userId', 'bikeNum' => is_int($value) && $value >= 0,
-                'standId', 'pairActionId' => $value === null || (is_int($value) && $value >= 0),
-                default => is_string($value),
-            };
-            if (!$valid) {
-                throw new \RuntimeException(sprintf('%s has an invalid %s.', $name, $field));
+            if ((int)$event['standId'] > 0) {
+                $stands[$bikeId] = (int)$event['standId'];
+            }
+            if (
+                $interrupted && $bikeId > 0 && !$start['service']
+                && !$this->hasOtherReferences([(int)$start['id']], [])
+            ) {
+                yield [
+                    'start' => $start,
+                    'next' => $event,
+                    'startStand' => $startStand,
+                    'nextStand' => $stands[$bikeId] ?? null,
+                ];
             }
         }
     }
 
-    private function assertCompletionShape(mixed $row, string $name): void
+    private function returnStand(array $return): ?int
     {
-        $this->assertFields($row, array_values(array_diff(self::HISTORY_FIELDS, ['id'])), $name);
-        foreach ($row as $field => $value) {
-            $valid = match ($field) {
-                'userId', 'bikeNum', 'standId', 'pairActionId' => is_int($value) && $value > 0,
-                'time' => is_string($value) && $this->isHistoryTime($value),
-                default => is_string($value),
-            };
-            if (!$valid) {
-                throw new \RuntimeException(sprintf('%s has an invalid %s.', $name, $field));
+        $stand = (int)$return['standId'];
+        if ($stand <= 0 && ctype_digit($return['parameter'])) {
+            $stand = (int)$return['parameter'];
+        }
+
+        return $stand > 0 ? $stand : null;
+    }
+
+    private function applyRepairs(bool $apply, OutputInterface $output): void
+    {
+        foreach ($this->missingReturns as $row) {
+            $output->writeln(
+                'Insert ' . $this->encodeRow($row),
+                OutputInterface::VERBOSITY_VERBOSE | OutputInterface::OUTPUT_RAW,
+            );
+            if ($apply) {
+                $this->insertMissingReturn($row);
+            }
+        }
+        foreach ($this->deletions as $deletion) {
+            // The printed row is the only copy left, so --quiet does not hide it.
+            $output->writeln(
+                sprintf('Delete history (%s): %s', $deletion['rule'], $this->encodeRow($deletion['row'])),
+                OutputInterface::VERBOSITY_QUIET | OutputInterface::OUTPUT_RAW,
+            );
+            if ($apply) {
+                $this->deleteRow($deletion['row']);
             }
         }
     }
 
-    private function isHistoryTime(string $value): bool
+    private function encodeRow(array $row): string
     {
-        $time = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $value, new \DateTimeZone('UTC'));
-
-        return $time !== false && $time->format('Y-m-d H:i:s') === $value;
+        return json_encode($row, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
-    private function readHistoryRow(int $id): ?array
+    private function insertMissingReturn(array $row): void
     {
-        return $this->db->query('SELECT * FROM history WHERE id = :id', ['id' => $id])->fetchAssoc();
-    }
-
-    private function sameHistoryFields(array $expected, array $actual): bool
-    {
-        foreach ($expected as $field => $value) {
-            if (!array_key_exists($field, $actual) || $actual[$field] !== $value) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private function assertReviewedRow(array $row): void
-    {
-        $actual = $this->readHistoryRow((int)$row['id']);
-        if ($actual === null || !$this->sameHistoryFields($row, $actual)) {
-            throw new \RuntimeException(sprintf('History %d differs from the reviewed original.', $row['id']));
-        }
-    }
-
-    private function nextLifecycleId(array $start): ?int
-    {
-        $next = $this->db->query(
-            'SELECT id FROM history WHERE bikeNum = :bike AND id > :id
-             AND action IN (:rent, :forceRent, :return, :forceReturn, :revert) ORDER BY id LIMIT 1',
-            [
-                'bike' => $start['bikeNum'], 'id' => $start['id'],
-                'rent' => Action::RENT->value, 'forceRent' => Action::FORCE_RENT->value,
-                'return' => Action::RETURN->value, 'forceReturn' => Action::FORCE_RETURN->value,
-                'revert' => Action::REVERT->value,
-            ],
-        )->fetchAssoc();
-
-        return $next === null ? null : (int)$next['id'];
-    }
-
-    private function deleteReviewedRow(array $row): void
-    {
-        $this->assertReviewedRow($row);
-        // The reviewed file retains the original row for recovery.
         $affected = $this->db->query(
-            'DELETE FROM history WHERE id = :id AND userId = :userId AND bikeNum = :bikeNum
-             AND time = :time AND action = :action AND parameter = :parameter
-             AND standId <=> :standId AND pairActionId <=> :pairActionId',
+            'INSERT INTO history (userId, bikeNum, time, action, parameter, standId, pairActionId)
+             SELECT :userId, s.bikeNum, :time, :action, :parameter, :standId, s.id FROM history s
+             WHERE s.id = :pairActionId AND s.bikeNum = :bikeNum
+               AND (s.pairActionId IS NULL OR s.pairActionId = 0)
+               AND NOT EXISTS (SELECT 1 FROM history r WHERE r.pairActionId = s.id)',
             $row,
         )->rowCount();
         if ($affected !== 1) {
-            throw new \RuntimeException(sprintf('History %d changed during deletion.', $row['id']));
+            throw new \RuntimeException(
+                sprintf('History %d changed during migration; rerun the preview.', $row['pairActionId']),
+            );
         }
     }
 
-    private function insertReviewedCompletion(array $repair): void
+    private function deleteRow(array $row): void
     {
-        $this->assertReviewedRow($repair['start']);
-        $this->assertReviewedRow($repair['next']);
-        $row = $repair['event'];
+        $conditions = array_map(
+            static fn (string $column): string => sprintf('h.`%1$s` <=> :%1$s', $column),
+            array_keys($row),
+        );
+        // A join, because MySQL does not allow a subquery on the table that rows are deleted from.
         $affected = $this->db->query(
-            'INSERT INTO history (userId, bikeNum, time, action, parameter, standId, pairActionId)
-             SELECT :userId, :bikeNum, :time, :action, :parameter, :standId, :pairActionId FROM DUAL
-             WHERE NOT EXISTS (SELECT 1 FROM history WHERE pairActionId = :startId)',
-            $row + ['startId' => $row['pairActionId']],
+            'DELETE h FROM history h LEFT JOIN history r ON r.pairActionId = h.id
+             WHERE r.id IS NULL AND ' . implode(' AND ', $conditions),
+            $row,
         )->rowCount();
         if ($affected !== 1) {
-            throw new \RuntimeException('The rental was completed during insertion; rerun the preview.');
+            throw new \RuntimeException(
+                sprintf('History %d changed during migration; rerun the preview.', $row['id']),
+            );
         }
+    }
+
+    /** @return list<array{string, int}> */
+    private function repairCounters(bool $apply): array
+    {
+        $inserted = array_count_values(array_column($this->missingReturns, 'action'));
+        $deleted = array_count_values(array_column($this->deletions, 'rule'));
+        [$insert, $delete] = $apply ? ['inserted', 'deleted'] : ['to insert', 'to delete'];
+
+        return [
+            ['Forced returns ' . $insert, $inserted[Action::FORCE_RETURN->value] ?? 0],
+            ['Returns ' . $insert, $inserted[Action::RETURN->value] ?? 0],
+            ['Repeated rents ' . $delete, $deleted['repeated rent'] ?? 0],
+            ['Failed QR returns ' . $delete, $deleted['failed QR return'] ?? 0],
+            ['Unknown actions ' . $delete, $deleted['unknown action'] ?? 0],
+        ];
     }
 
     private function findHistoricalCompletions(?int $bikeNumber): void
@@ -600,7 +578,7 @@ class MigrateRentalHistoryCommand extends Command
             if (
                 $bikeId <= 0 || !in_array($action, [Action::RENT, Action::FORCE_RENT], true)
                 || !in_array($start['action'] ?? null, [Action::RENT->value, Action::FORCE_RENT->value], true)
-                || $start['afterRevert'] || (int)$start['userId'] <= 0 || $start['pairActionId'] !== null
+                || $start['afterRevert'] || (int)$start['userId'] <= 0 || (int)$start['pairActionId'] !== 0
             ) {
                 continue;
             }
@@ -885,6 +863,9 @@ class MigrateRentalHistoryCommand extends Command
         $parkedIds = [];
         $previousTime = $return['time'];
         foreach ($events as $event) {
+            if (isset($this->deletions[$event['id']])) {
+                continue;
+            }
             $action = Action::tryFrom($event['action']);
             if (in_array($action, [Action::RETURN, Action::FORCE_RETURN], true)) {
                 if (
@@ -1132,13 +1113,13 @@ class MigrateRentalHistoryCommand extends Command
                 $params['bikeNum'] = $bikeNumber;
             }
             $rows = $this->db->query(
-                'SELECT id, bikeNum, userId, action, time, pairActionId, parameter FROM history
+                'SELECT id, bikeNum, userId, action, time, pairActionId, parameter, standId FROM history
                  WHERE id > :afterId' . $bikeFilter . ' ORDER BY id LIMIT 1000',
                 $params,
             )->fetchAllAssoc();
             foreach ($rows as $row) {
                 $afterId = (int)$row['id'];
-                if (isset($this->reviewedDeletions[$row['id']]) || isset($this->historicalEndIds[$row['id']])) {
+                if (isset($this->deletions[$row['id']]) || isset($this->historicalEndIds[$row['id']])) {
                     continue;
                 }
                 if (isset($this->legacyForcedReturns[$row['id']])) {
@@ -1181,6 +1162,9 @@ class MigrateRentalHistoryCommand extends Command
         foreach ($references as $reference) {
             // Preview must ignore exactly the links that applying would remove.
             $id = (int)$reference['id'];
+            if (isset($this->deletions[$id])) {
+                continue;
+            }
             $targetId = $this->reassignedReturns[$id]['rentId']
                 ?? $this->revertPairs[$id]['rentId'] ?? (int)$reference['pairActionId'];
             if (!in_array($targetId, $targetIds, true)) {
