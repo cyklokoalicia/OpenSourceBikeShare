@@ -25,8 +25,8 @@ class ResetPasswordTest extends BikeSharingWebTestCase
 {
     use ClockSensitiveTrait;
 
-    private const USER_ID = 4;
-    private const USER_PHONE_NUMBER = '421951111111';
+    private const USER_ID = 13;
+    private const USER_PHONE_NUMBER = '421951999999';
     private const USER_PASSWORD = 'password';
     private const ADMIN_PHONE_NUMBER = '421951222222';
     private const REMEMBER_ME_COOKIE = 'REMEMBERME';
@@ -38,20 +38,12 @@ class ResetPasswordTest extends BikeSharingWebTestCase
 
     private string $originalPasswordHash;
     private string $originalMail;
-    /** @var array{userId: int, number: string, password: string}|null */
+    /** @var array{userId: int, number: string}|null */
     private ?array $namesake = null;
 
     protected function setUp(): void
     {
         parent::setUp();
-        // Fixtures give the user a random password; the API login and the profile form need a known one.
-        $this->client->getContainer()->get(DbInterface::class)->query(
-            'UPDATE users SET password = :password WHERE userId = :userId',
-            [
-                'password' => password_hash(self::USER_PASSWORD, PASSWORD_BCRYPT, ['cost' => 4]),
-                'userId' => self::USER_ID,
-            ]
-        );
         $this->originalPasswordHash = $this->readPasswordHash();
         $userRepository = $this->client->getContainer()->get(UserRepository::class);
         $this->originalMail = $userRepository->findItem(self::USER_ID)['mail'];
@@ -72,10 +64,7 @@ class ResetPasswordTest extends BikeSharingWebTestCase
         );
         $this->client->getContainer()->get(PasswordResetRepository::class)->deleteByUserId(self::USER_ID);
         if ($this->namesake !== null) {
-            $db->query(
-                'UPDATE users SET number = :number, password = :password WHERE userId = :userId',
-                $this->namesake
-            );
+            $db->query('UPDATE users SET number = :number WHERE userId = :userId', $this->namesake);
             $this->namesake = null;
         }
 
@@ -141,7 +130,7 @@ class ResetPasswordTest extends BikeSharingWebTestCase
             'SELECT userId, number, password FROM users WHERE number = :number',
             ['number' => self::ADMIN_PHONE_NUMBER]
         )->fetchAssoc();
-        $this->namesake = $row;
+        $this->namesake = ['userId' => $row['userId'], 'number' => $row['number']];
         $db->query(
             'UPDATE users SET number = :number WHERE userId = :userId',
             ['number' => self::USER_PHONE_NUMBER, 'userId' => $row['userId']]
@@ -162,13 +151,6 @@ class ResetPasswordTest extends BikeSharingWebTestCase
 
     public function testRememberMeCookieIssuedBeforeTheResetIsRejected(): void
     {
-        // A login rehashes the cheap hash of setUp(), which would void the cookie before any reset.
-        $container = $this->client->getContainer();
-        $container->get(UserProvider::class)->upgradePassword(
-            $this->loadUser(self::USER_PHONE_NUMBER),
-            $container->get(UserPasswordHasherInterface::class)
-                ->hashPassword($this->loadUser(self::USER_PHONE_NUMBER), self::USER_PASSWORD)
-        );
         $this->client->request(Request::METHOD_GET, '/login');
         $this->client->submitForm('Login', [
             'number' => self::USER_PHONE_NUMBER,
