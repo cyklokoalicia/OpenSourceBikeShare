@@ -9,7 +9,7 @@ use Symfony\Component\Clock\ClockInterface;
 
 /**
  * Pending password resets: at most one per user, stored as a SHA-256 hash of the token mailed to them.
- * Expired ones stay only until the next request of any user.
+ * Expired ones stay only until any user next requests a reset.
  */
 class PasswordResetRepository
 {
