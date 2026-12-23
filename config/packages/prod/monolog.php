@@ -15,6 +15,5 @@ return static function (MonologConfig $monolog): void {
         ->type('sentry')
         ->level('notice')
         ->fillExtraContext(true)
-        // The bundle's hub: a client of its own (dsn) would skip before_send and send reset tokens.
-        ->hubId(\Sentry\State\HubInterface::class);
+        ->dsn('%env(SENTRY_DSN)%');
 };
