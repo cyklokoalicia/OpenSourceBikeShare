@@ -83,22 +83,22 @@ abstract class AbstractRentSystem implements RentSystemInterface
                 }
             }
 
+            $standid = (int)$bike['currentStand'];
+            $stand = $this->standRepository->findItem($standid);
+            if (empty($stand)) {
+                return $this->error('bike.rent.error.not_found', ['bikeNumber' => $bikeId]);
+            }
+            $status = StandStatus::from($stand['status']);
+
+            if ($status === StandStatus::INACTIVE) {
+                return $this->error('bike.rent.error.inactive_stand');
+            }
+            if (!$status->isRentablePublic() && $user['privileges'] < 1) {
+                return $this->error('bike.rent.error.service_stand');
+            }
+
             if ($this->forceStack || $this->stackWatchEnabled) {
-                $standid = $bike['currentStand'];
-                $stackTopBike = $this->standRepository->findLastReturnedBikeOnStand((int)$standid);
-
-                $stand = $this->standRepository->findItem((int)$standid);
-                if (empty($stand)) {
-                    return $this->error('bike.rent.error.not_found', ['bikeNumber' => $bikeId]);
-                }
-                $status = StandStatus::from($stand['status']);
-
-                if ($status === StandStatus::INACTIVE) {
-                    return $this->error('bike.rent.error.inactive_stand');
-                }
-                if (!$status->isRentablePublic() && $user['privileges'] < 1) {
-                    return $this->error('bike.rent.error.service_stand');
-                }
+                $stackTopBike = $this->standRepository->findLastReturnedBikeOnStand($standid);
 
                 // An unknown stack top (no bike here was ever returned to this stand) is not a violation.
                 $isStackViolation = $stackTopBike !== null && $stackTopBike !== $bikeId;
@@ -193,6 +193,8 @@ abstract class AbstractRentSystem implements RentSystemInterface
             if (empty($bike) || $bike['userId'] != $userId) {
                 return $this->error('bike.return.error.no_rented_bikes');
             }
+        } elseif (empty($bike)) {
+            return $this->error('bike.rent.error.not_found', ['bikeNumber' => $bikeId]);
         }
 
         $pairActionId = !empty($bike['userId'])
