@@ -387,6 +387,8 @@ class HistoryRepository
     /**
      * Returns last N trips (rent then return) for a user.
      * Each trip has: rentTime, bikeNumber, returnTime, standName (to), fromStandName (from).
+     * returnTime and standName are null while no return is recorded as closing the rental:
+     * it is still open, was cancelled by a revert, or its history has not been migrated yet.
      *
      * @return array<int, array{
      *   rentTime: string,
@@ -398,7 +400,7 @@ class HistoryRepository
      */
     public function findUserTripHistory(int $userId, int $limit = 10): array
     {
-        // The return recorded as closing the rental wins, whoever wrote it; unpaired returns are matched by guess.
+        // A trip ends only with the return paired to its rental; app:migrate_rental_history pairs the old ones.
         $rows = $this->db->query(
             "SELECT
               h.bikeNum AS bikeNumber,
@@ -408,27 +410,14 @@ class HistoryRepository
               (SELECT s2.standName FROM history r2
                LEFT JOIN stands s2 ON s2.standId = r2.parameter
                WHERE r2.bikeNum = h.bikeNum
-                 AND r2.action IN (:returnAction3, :forceReturnAction3) AND r2.time < h.time
+                 AND r2.action IN (:returnAction2, :forceReturnAction2) AND r2.time < h.time
                ORDER BY r2.time DESC, r2.id DESC LIMIT 1) AS fromStandName
-            FROM (
-              SELECT t.id, t.bikeNum, t.time,
-                COALESCE(
-                  (SELECT p.id FROM history p
-                   WHERE p.pairActionId = t.id AND p.action IN (:returnAction, :forceReturnAction)
-                   ORDER BY p.time ASC, p.id ASC LIMIT 1),
-                  (SELECT r.id FROM history r
-                   WHERE r.userId = t.userId AND r.bikeNum = t.bikeNum AND r.pairActionId IS NULL
-                     AND r.action IN (:returnAction2, :forceReturnAction2) AND r.time >= t.time
-                   ORDER BY r.time ASC, r.id ASC LIMIT 1)
-                ) AS closingId
-              FROM history t
-              WHERE t.userId = :userId AND t.action IN (:rentAction, :forceRentAction)
-              ORDER BY t.time DESC, t.id DESC
-              LIMIT :limit
-            ) h
-            LEFT JOIN history c ON c.id = h.closingId
+            FROM history h
+            LEFT JOIN history c ON c.pairActionId = h.id AND c.action IN (:returnAction, :forceReturnAction)
             LEFT JOIN stands s ON s.standId = c.parameter
-            ORDER BY h.time DESC, h.id DESC",
+            WHERE h.userId = :userId AND h.action IN (:rentAction, :forceRentAction)
+            ORDER BY h.time DESC, h.id DESC
+            LIMIT :limit",
             [
                 'userId' => $userId,
                 'rentAction' => Action::RENT->value,
@@ -437,8 +426,6 @@ class HistoryRepository
                 'forceReturnAction' => Action::FORCE_RETURN->value,
                 'returnAction2' => Action::RETURN->value,
                 'forceReturnAction2' => Action::FORCE_RETURN->value,
-                'returnAction3' => Action::RETURN->value,
-                'forceReturnAction3' => Action::FORCE_RETURN->value,
                 'limit' => $limit,
             ]
         )->fetchAllAssoc();

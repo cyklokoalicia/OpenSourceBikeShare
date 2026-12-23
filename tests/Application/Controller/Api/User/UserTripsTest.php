@@ -96,7 +96,7 @@ class UserTripsTest extends BikeSharingWebTestCase
         $this->assertSame('STAND1', $trip['standName']);
     }
 
-    public function testALegacyUnpairedReturnStillEndsTheTrip(): void
+    public function testAnUnpairedReturnEndsTheTripOnlyAfterTheHistoryIsMigrated(): void
     {
         $time = new \DateTimeImmutable('-1 day');
         $userId = $this->getUserId(self::USER_PHONE_NUMBER);
@@ -104,14 +104,37 @@ class UserTripsTest extends BikeSharingWebTestCase
         $this->insertHistory($userId, Action::RETURN, '2', $time->modify('+10 minutes'));
 
         $trip = $this->requestTrip(self::USER_PHONE_NUMBER);
+        $this->assertNull($trip['returnTime']);
+        $this->assertNull($trip['standName']);
 
+        $this->migrateBikeHistory();
+
+        $trip = $this->requestTrip(self::USER_PHONE_NUMBER);
         $this->assertSame($time->modify('+10 minutes')->format('Y-m-d H:i:s'), $trip['returnTime']);
         $this->assertSame('STAND2', $trip['standName']);
     }
 
-    public function testTheAdminsOwnTripStaysWhenTheMigrationCompletesTheRidersRental(): void
+    public function testARentalCancelledByARevertHasNoEnd(): void
     {
         $time = new \DateTimeImmutable('-1 day');
+        $userId = $this->getUserId(self::USER_PHONE_NUMBER);
+        $adminId = $this->getUserId(self::HOLDER_PHONE_NUMBER);
+        $this->insertHistory($userId, Action::RENT, '1234', $time);
+        $this->insertHistory($adminId, Action::REVERT, '1|1234', $time->modify('+10 minutes'));
+        $this->insertHistory($adminId, Action::RENT, '1234', $time->modify('+10 minutes'));
+        $this->insertHistory($adminId, Action::RETURN, '1', $time->modify('+10 minutes'));
+        $this->insertHistory($userId, Action::RETURN, '2', $time->modify('+1 hour'));
+
+        $trip = $this->requestTrip(self::USER_PHONE_NUMBER);
+
+        $this->assertNull($trip['returnTime']);
+        $this->assertNull($trip['standName']);
+    }
+
+    public function testTheAdminsOwnTripStaysWhenTheMigrationCompletesTheRidersRental(): void
+    {
+        // noon keeps every event of the scenario within one year of the statistics
+        $time = new \DateTimeImmutable('yesterday 12:00');
         $handover = $time->format('Y-m-d H:i:s');
         $riderId = $this->getUserId(self::USER_PHONE_NUMBER);
         $holderId = $this->getUserId(self::HOLDER_PHONE_NUMBER);
@@ -127,9 +150,7 @@ class UserTripsTest extends BikeSharingWebTestCase
         $holderRentId = $this->insertHistory($holderId, Action::FORCE_RENT, '1234', $time);
         $this->insertHistory($holderId, Action::RETURN, '2', $time->modify('+1 hour'), $holderRentId);
 
-        $tester = new CommandTester((new Application(self::$kernel))->find('app:migrate_rental_history'));
-        $tester->execute(['--bike' => self::BIKE_NUMBER]);
-        $tester->assertCommandIsSuccessful();
+        $this->migrateBikeHistory();
 
         $inserted = $this->client->getContainer()->get(DbInterface::class)->query(
             'SELECT userId, time FROM history WHERE pairActionId = :id AND action = :action',
@@ -145,6 +166,13 @@ class UserTripsTest extends BikeSharingWebTestCase
         $after = $stats->getUserStatsForYear($holderId, (int)$time->modify('+1 hour')->format('Y'));
         $this->assertSame($before['rental_count'] + 1, $after['rental_count']);
         $this->assertSame($before['total_rental_duration'] + 3600, $after['total_rental_duration']);
+    }
+
+    private function migrateBikeHistory(): void
+    {
+        $tester = new CommandTester((new Application(self::$kernel))->find('app:migrate_rental_history'));
+        $tester->execute(['--bike' => self::BIKE_NUMBER]);
+        $tester->assertCommandIsSuccessful();
     }
 
     /**
