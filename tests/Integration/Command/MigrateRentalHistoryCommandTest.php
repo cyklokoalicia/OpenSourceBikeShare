@@ -48,13 +48,11 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             [120, 9100, Action::FORCE_RETURN, 100, 5, '2000-01-02 12:00:00'],
         ]);
         $before = $this->history();
-        foreach ([[], ['--repair' => true]] as $options) {
-            $display = $this->runMigration($options);
-            self::assertSame($before, $this->history());
-            self::assertSame(1, $this->counter('Recognized historical completions', $display));
-            self::assertStringNotContainsString('superseded_start:', $display);
-            self::assertStringNotContainsString('force_return_after_return:', $display);
-        }
+        $display = $this->runMigration([]);
+        self::assertSame($before, $this->history());
+        self::assertSame(1, $this->counter('Recognized historical completions', $display));
+        self::assertStringNotContainsString('superseded_start:', $display);
+        self::assertStringNotContainsString('force_return_after_return:', $display);
     }
 
     public function testRepairClosesStartInterruptedByForcedRent(): void
@@ -328,27 +326,6 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         $this->assertRepair([400], [], ['--bike' => 9400]);
     }
 
-    public function testWithoutRepairNothingIsInsertedOrDeleted(): void
-    {
-        $this->insertHistory([
-            [90, 0, Action::RETURN, null, 4],
-            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
-            [110, 9100, Action::FORCE_RENT, null, 5],
-            [200, 9200, Action::RENT, null, 4],
-            [201, 9200, Action::RENT, null, 4],
-            [300, 9300, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
-            [310, 9300, Action::RENT, null, 5, '2000-01-01 12:00:00', '1234', 7],
-            [400, 9400, Action::CREDIT, null, 4],
-        ]);
-        $this->db->query("UPDATE IGNORE history SET action = '' WHERE id = 400");
-        $before = $this->history();
-        $display = $this->runMigration([]);
-        self::assertSame($before, $this->history());
-        self::assertStringContainsString('superseded_start: 3', $display);
-        self::assertStringNotContainsString('inserted', $display);
-        self::assertStringNotContainsString('deleted', $display);
-    }
-
     public function testPairIdZeroCountsAsNoLinkInEveryRule(): void
     {
         $this->insertHistory([
@@ -372,7 +349,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
                 'action' => 'RETURN', 'parameter' => '8', 'standId' => 8, 'pairActionId' => 200,
             ],
         ]);
-        $display = $this->runMigration(['--repair' => true]);
+        $display = $this->runMigration([]);
         self::assertSame(2, $this->counter('Recognized historical completions', $display));
         $repository = self::getContainer()->get(HistoryRepository::class);
         self::assertSame(110, $repository->findCurrentRentId(9100, 5));
@@ -413,12 +390,34 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         $command = (new Application(self::$kernel))->find('app:migrate_rental_history');
         $error = null;
         try {
-            $command->run(new ArrayInput(['--repair' => true]), $output);
+            $command->run(new ArrayInput([]), $output);
         } catch (\RuntimeException $exception) {
             $error = $exception->getMessage();
         }
         self::assertSame([90, 91], array_column($this->history(), 'id'));
         self::assertSame('History 90 changed during migration; rerun the preview.', $error);
+    }
+
+    public function testTimesAreUtcWhateverTheTimezoneOfTheServerIs(): void
+    {
+        $this->db->query("SET time_zone = '+00:00'");
+        $this->insertHistory([
+            [90, 0, Action::RETURN, null, 4, '2014-11-11 23:00:00'],
+            [100, 9100, Action::RENT, null, 4, '2014-11-11 22:00:00'],
+            [101, 9100, Action::RETURN, 100, 5, '2014-11-11 23:00:00'],
+            [200, 9200, Action::RENT, null, 4, '2014-11-12 00:00:00'],
+            [201, 9200, Action::RETURN, 200, 5, '2014-11-12 01:00:00'],
+        ]);
+        $previews = [];
+        foreach (['+00:00', '+05:00', '-05:00'] as $timezone) {
+            $this->db->query("SET time_zone = '" . $timezone . "'");
+            $previews[] = $this->runMigration(['--dry-run' => true]);
+        }
+        self::assertStringContainsString('"time":"2014-11-11 23:00:00"', $previews[0]);
+        self::assertStringContainsString('Normalize legacy return 101:', $previews[0]);
+        self::assertStringNotContainsString('Normalize legacy return 201:', $previews[0]);
+        self::assertSame($previews[0], $previews[1]);
+        self::assertSame($previews[0], $previews[2]);
     }
 
     public function testDeletedRowsArePrintedAtEveryVerbosity(): void
@@ -431,7 +430,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             [[], OutputInterface::VERBOSITY_QUIET],
         ];
         foreach ($runs as [$options, $verbosity]) {
-            $this->tester->execute($options + ['--repair' => true], ['verbosity' => $verbosity]);
+            $this->tester->execute($options, ['verbosity' => $verbosity]);
             self::assertStringContainsString($json, $this->tester->getDisplay());
         }
         self::assertSame([], $this->history());
@@ -447,7 +446,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             [300, 9300, Action::RENT, null, 4],
             [301, 9300, Action::RENT, null, 4],
         ]);
-        $this->runMigration(['--repair' => true]);
+        $this->runMigration([]);
         $repository = self::getContainer()->get(HistoryRepository::class);
         self::assertSame(110, $repository->findCurrentRentId(9100, 5));
         self::assertSame(210, $repository->findCurrentRentId(9200, 4));
@@ -463,9 +462,9 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
     private function assertRepair(array $deletedIds, array $inserted, array $options = []): string
     {
         $before = $this->history();
-        $preview = $this->runMigration($options + ['--repair' => true, '--dry-run' => true]);
+        $preview = $this->runMigration($options + ['--dry-run' => true]);
         self::assertSame($before, $this->history());
-        $display = $this->runMigration($options + ['--repair' => true]);
+        $display = $this->runMigration($options);
         self::assertSame($this->events($preview), $this->events($display));
         self::assertSame($this->counts($preview), $this->counts($display));
 
@@ -486,7 +485,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         }
 
         $final = $this->history();
-        $repeated = $this->runMigration($options + ['--repair' => true]);
+        $repeated = $this->runMigration($options);
         self::assertSame($final, $this->history());
         self::assertSame([], preg_grep('/^(Skip|Ignore) /', $this->events($repeated), PREG_GREP_INVERT));
 
@@ -553,8 +552,8 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             [203, 9200, Action::RETURN, null, 5],
             [210, 9210, Action::FORCE_RETURN, null, 5],
             [220, 9220, Action::RENT, null, 4],
-            [221, 9220, Action::RENT, null, 4],
-            [222, 9220, Action::RETURN, null, 4],
+            [221, 9220, Action::RENT, null, 4, '2000-01-01 12:00:03'],
+            [222, 9220, Action::RETURN, null, 4, '2000-01-01 12:00:03'],
             [230, 9230, Action::RENT, null, 4],
             [231, 9230, Action::CHANGE_CODE, null, 5],
             [232, 9230, Action::RETURN, null, 4],
@@ -625,9 +624,9 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             [102, 0, Action::CREDIT, 0, 0],
             [103, 9100, Action::RETURN, null, 4],
             [110, 9200, Action::RENT, null, 4],
-            [111, 9200, Action::CREDIT, null, 4],
+            [111, 9200, Action::CREDIT, 99999, 4],
             [112, 9200, Action::RETURN, null, 4],
-            [120, 9300, Action::CREDIT, null, 0],
+            [120, 9300, Action::CREDIT, 99999, 0],
             [130, 9400, Action::REVERT, null, 4],
             [131, 9400, Action::RENT, null, 0],
             [132, 9400, Action::RETURN, null, 0],
@@ -837,6 +836,11 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         self::assertSame($expected, $this->history());
         $expectedOutput = strtr($preview, [
             'Previewing rental history; no changes will be written.' => 'Migrating rental history.',
+            'Forced returns to insert' => 'Forced returns inserted',
+            'Returns to insert' => 'Returns inserted',
+            'Repeated rents to delete' => 'Repeated rents deleted',
+            'Failed QR returns to delete' => 'Failed QR returns deleted',
+            'Unknown actions to delete' => 'Unknown actions deleted',
             'Legacy return actions to normalize' => 'Legacy return actions normalized',
             'Cancellations to link' => 'Cancellations linked',
             'Technical links to clear' => 'Technical links cleared',
@@ -1079,7 +1083,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
     public function testSupersededStartLosesOnlyItsProvenBackwardLink(): void
     {
         $this->insertHistory([
-            [90, 9100, Action::RETURN, null, 4, '1999-12-31 12:00:00'],
+            [90, 9100, Action::RETURN, null, 4, '1999-12-31 12:00:00', ''],
             [100, 9100, Action::RENT, 90, 4],
             [101, 9100, Action::FORCE_RENT, null, 5],
             [102, 9100, Action::RETURN, 101, 5],
@@ -1088,7 +1092,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         $expected[1]['pairActionId'] = null;
         $this->tester->execute([]);
         self::assertSame($expected, $this->history());
-        self::assertStringContainsString('superseded_start: 1', $this->tester->getDisplay());
+        self::assertStringContainsString('unknown_stand: 1', $this->tester->getDisplay());
     }
 
     public function testExplicitPairWithReversedIdsIsNotReportedAsAnUnclosedRental(): void
@@ -1309,7 +1313,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         $this->insertHistory([
             [90, self::REVERSED_PAIR_BIKE, Action::RETURN, null, 4],
             [100, self::REVERSED_PAIR_BIKE, Action::RENT, 90, 4],
-            [101, self::REVERSED_PAIR_BIKE, Action::RETURN, 100, 4],
+            [101, self::REVERSED_PAIR_BIKE, Action::RETURN, 100, 4, '2000-01-01 12:00:00', ''],
             [102, self::REVERSED_PAIR_BIKE, Action::RENT, 101, 4],
             [103, self::REVERSED_PAIR_BIKE, Action::FORCE_RENT, 101, 5],
             [104, self::REVERSED_PAIR_BIKE, Action::FORCE_RETURN, 103, 4],
@@ -1548,7 +1552,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             [100, 9100, Action::RENT, null, 4],
             [101, 9100, Action::RETURN, 100, 4],
             [102, 9100, Action::RENT, null, 4],
-            [103, 9100, Action::RENT, 101, 4],
+            [103, 9100, Action::RENT, 101, 4, '2000-01-01 12:00:03'],
         ]];
         yield 'duplicate closure on another bike' => [[
             [100, 9100, Action::RENT, null, 4],

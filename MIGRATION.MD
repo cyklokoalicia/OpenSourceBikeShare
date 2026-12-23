@@ -85,14 +85,23 @@ it logs "Error creating SMS connector" and silently drops every outgoing SMS.
 
 ## Rental history pairs
 
-Fill missing `pairActionId` values and normalize unambiguous reverse links across the full history:
+`app:migrate_rental_history` links returns to their rentals, inserts missing returns and deletes invalid
+rows, across the full history. Deploy the 2.0 code first and run the command on it, not before the deploy.
+
+Before the first run:
+
+- back up the `history` table;
+- look at the preview and decide whether the rules below suit your data;
+- choose a quiet time, when few bikes are rented or returned. If a row changes meanwhile, the command stops
+  and can be rerun.
 
 ```bash
 docker compose exec web php bin/console app:migrate_rental_history --dry-run -v
 docker compose exec web php bin/console app:migrate_rental_history
 ```
 
-Optionally use `--bike=6` to migrate one bike; `-v` includes event IDs and skip reasons.
+Optionally use `--bike=6` to migrate one bike; rows without a bike are then left alone.
+`-v` includes event IDs, inserted rows and skip reasons.
 Repeated return links are cleared only when an existing adjacent pair proves the rental
 was already closed. Backward links from starts are cleared when the previous pair or
 the start's own unique closing pair confirms the relationship. The summary counts both separately.
@@ -100,28 +109,16 @@ Returns pointing to a previous, already closed rental are reassigned only when t
 start, holder, timestamps and references confirm the new pair. Reassignments are counted separately.
 Verified legacy REVERT restoration records are reported separately and lose their rental links;
 REVERT points to the canceled start when it is unambiguous. Backward links on interrupted starts
-are cleared without inventing their missing completions. Existing pairs with reversed insertion order
+are cleared; a missing return is inserted only by the rules below. Existing pairs with reversed insertion order
 are retained only when their timestamps, holder and unique references agree.
 Initial returns, parked returns, unpaired REVERTs and empty service actions have distinct report categories.
-Existing unique RENT/RETURN pairs from 2014, before November 12, are normalized to FORCERETURN
+Existing unique RENT/RETURN pairs from 2014, before November 12 (UTC), are normalized to FORCERETURN
 when the return actor differs from the renter. Only the return's action changes for this rule;
 its user, time and pairActionId remain intact. Normalizations have a separate summary counter.
-Without `--repair` other rules change only `pairActionId`, and no event is inserted or deleted.
 Uncertain links remain unchanged. Returns that were inserted later than newer rentals are recognized by their pairs.
 The command can be rerun after interruption; it does not change bike state, charges or notifications.
 
-### Repairing gaps
-
-`--repair` also inserts missing returns and deletes invalid rows. Back up the `history` table first,
-then look at the preview and decide whether these rules suit your data. Run the repair at a quiet time,
-when few bikes are rented or returned; if a row changes meanwhile, the command stops and can be rerun.
-
-```bash
-docker compose exec web php bin/console app:migrate_rental_history --repair --dry-run -v
-docker compose exec web php bin/console app:migrate_rental_history --repair
-```
-
-It can be combined with `--bike`; rows without a bike are then left alone. The rules are:
+Missing returns are inserted and invalid rows are deleted by these rules:
 
 1. A rental was never closed and an admin force-rented the bike: a `FORCERETURN` is inserted with the
    admin and the time of the forced rent, at the stand where the unclosed rental started.

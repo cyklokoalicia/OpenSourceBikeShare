@@ -13,7 +13,10 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 
-#[AsCommand(name: 'app:migrate_rental_history', description: 'Fill and normalize unambiguous historical rental pairs')]
+#[AsCommand(
+    name: 'app:migrate_rental_history',
+    description: 'Link rentals in the history, insert missing returns and delete invalid rows',
+)]
 class MigrateRentalHistoryCommand extends Command
 {
     // Separate forced actions were introduced in November 2014 (5d64acd).
@@ -44,9 +47,11 @@ class MigrateRentalHistoryCommand extends Command
     {
         $this
             ->addOption('bike', null, InputOption::VALUE_REQUIRED, 'Process only this bike number')
-            ->addOption('repair', null, InputOption::VALUE_NONE, 'Also insert missing returns and delete invalid rows')
             ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Preview changes without modifying database')
-            ->setHelp('Scans the full history. Add -v for event IDs, inserted rows and skip reasons.');
+            ->setHelp(
+                'Scans the full history, corrects links, inserts missing returns and deletes invalid rows. '
+                . 'Look at --dry-run first; add -v for event IDs, inserted rows and skip reasons.',
+            );
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -61,27 +66,22 @@ class MigrateRentalHistoryCommand extends Command
         }
 
         $apply = !(bool)$input->getOption('dry-run');
-        $repair = (bool)$input->getOption('repair');
         $io->writeln($apply ? 'Migrating rental history.' : 'Previewing rental history; no changes will be written.');
         $this->deletions = [];
         $this->failedQrReturns = [];
         $this->missingReturns = [];
         $this->unrepairedStarts = [];
-        if ($repair) {
-            // Rows are compared, copied and printed in UTC, whatever the server's timezone is.
-            $this->db->query("SET time_zone = '+00:00'");
-            $this->failedQrReturns = $this->findFailedQrReturns($bikeNumber);
-            $this->deletions = $this->findUnknownActions($bikeNumber);
-        }
+        // Rows are compared, copied and printed in UTC, whatever the server's timezone is.
+        $this->db->query("SET time_zone = '+00:00'");
+        $this->failedQrReturns = $this->findFailedQrReturns($bikeNumber);
+        $this->deletions = $this->findUnknownActions($bikeNumber);
         $reverts = $this->analyzeLinks($bikeNumber);
-        if ($repair) {
-            // Without a repeated rent its neighbours become adjacent, which can change their links.
-            while (($repeatedRents = $this->findRepeatedRents($bikeNumber)) !== []) {
-                $this->deletions += $repeatedRents;
-                $reverts = $this->analyzeLinks($bikeNumber);
-            }
-            $this->findMissingReturns($bikeNumber);
+        // Without a repeated rent its neighbours become adjacent, which can change their links.
+        while (($repeatedRents = $this->findRepeatedRents($bikeNumber)) !== []) {
+            $this->deletions += $repeatedRents;
+            $reverts = $this->analyzeLinks($bikeNumber);
         }
+        $this->findMissingReturns($bikeNumber);
         foreach ($this->legacyForcedReturns as $event) {
             $output->writeln(
                 sprintf(
@@ -262,7 +262,7 @@ class MigrateRentalHistoryCommand extends Command
         $this->applyRepairs($apply, $output);
 
         $io->table(['Result', 'Count'], [
-            ...($repair ? $this->repairCounters($apply) : []),
+            ...$this->repairCounters($apply),
             ['Recognized historical completions', count($this->historicalCompletions)],
             [
                 $apply ? 'Legacy return actions normalized' : 'Legacy return actions to normalize',

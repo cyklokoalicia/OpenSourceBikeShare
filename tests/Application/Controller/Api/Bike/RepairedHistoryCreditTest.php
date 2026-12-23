@@ -125,7 +125,7 @@ class RepairedHistoryCreditTest extends BikeSharingWebTestCase
     private function repair(string $action, int $userId): void
     {
         $tester = new CommandTester((new Application(self::$kernel))->find('app:migrate_rental_history'));
-        $tester->execute(['--repair' => true, '--bike' => self::BIKE_NUMBER]);
+        $tester->execute(['--bike' => self::BIKE_NUMBER]);
         $tester->assertCommandIsSuccessful();
         $row = $this->db()->query(
             'SELECT action, userId, time FROM history WHERE bikeNum = :bikeNum ORDER BY id DESC LIMIT 1',
