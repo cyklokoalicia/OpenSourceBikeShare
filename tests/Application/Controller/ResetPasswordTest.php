@@ -29,6 +29,7 @@ class ResetPasswordTest extends BikeSharingWebTestCase
     private const USER_PHONE_NUMBER = '421951111111';
     private const USER_PASSWORD = 'password';
     private const ADMIN_PHONE_NUMBER = '421951222222';
+    private const ANALYTICS_ID = 'G-TEST000000';
     private const UNKNOWN_NUMBER = '421999999999';
     private const CLIENT_IP = '127.0.0.1';
     private const IP_LIMIT = 10;
@@ -118,6 +119,22 @@ class ResetPasswordTest extends BikeSharingWebTestCase
         $this->client->request(Request::METHOD_GET, $resetPath);
         $this->assertResponseRedirects('/resetPassword', null, 'A used link does not work again');
         $this->assertFlash('error', 'password.reset.invalid_link');
+    }
+
+    public function testThePageWithTheTokenIsNotReportedToAnalytics(): void
+    {
+        $this->setEnvVar('GOOGLE_ANALYTICS_ID', self::ANALYTICS_ID);
+        $this->requestReset(self::USER_PHONE_NUMBER);
+        $resetPath = $this->resetPathFromMail();
+
+        $this->client->request(Request::METHOD_GET, '/resetPassword');
+        $this->assertStringContainsString(self::ANALYTICS_ID, (string)$this->client->getResponse()->getContent());
+
+        $this->client->request(Request::METHOD_GET, $resetPath);
+        $this->assertResponseIsSuccessful();
+        $content = (string)$this->client->getResponse()->getContent();
+        $this->assertStringNotContainsString(self::ANALYTICS_ID, $content);
+        $this->assertStringNotContainsString('googletagmanager', $content);
     }
 
     public function testResetEndsTheAppSessionsOfTheOldPassword(): void
