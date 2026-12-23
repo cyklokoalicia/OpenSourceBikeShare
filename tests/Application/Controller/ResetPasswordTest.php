@@ -29,6 +29,7 @@ class ResetPasswordTest extends BikeSharingWebTestCase
     private const USER_PHONE_NUMBER = '421951111111';
     private const USER_PASSWORD = 'password';
     private const ADMIN_PHONE_NUMBER = '421951222222';
+    private const REMEMBER_ME_COOKIE = 'REMEMBERME';
     private const ANALYTICS_ID = 'G-TEST000000';
     private const UNKNOWN_NUMBER = '421999999999';
     private const CLIENT_IP = '127.0.0.1';
@@ -157,6 +158,42 @@ class ResetPasswordTest extends BikeSharingWebTestCase
                 ['userId' => $row['userId']]
             )->fetchAssoc()['password']
         );
+    }
+
+    public function testRememberMeCookieIssuedBeforeTheResetIsRejected(): void
+    {
+        // A login rehashes the cheap hash of setUp(), which would void the cookie before any reset.
+        $container = $this->client->getContainer();
+        $container->get(UserProvider::class)->upgradePassword(
+            $this->loadUser(self::USER_PHONE_NUMBER),
+            $container->get(UserPasswordHasherInterface::class)
+                ->hashPassword($this->loadUser(self::USER_PHONE_NUMBER), self::USER_PASSWORD)
+        );
+        $this->client->request(Request::METHOD_GET, '/login');
+        $this->client->submitForm('Login', [
+            'number' => self::USER_PHONE_NUMBER,
+            'password' => self::USER_PASSWORD,
+        ]);
+        $oldCookie = $this->client->getCookieJar()->get(self::REMEMBER_ME_COOKIE);
+        $this->assertNotNull($oldCookie);
+
+        // The cookie works on its own before the reset.
+        $this->client->getCookieJar()->clear();
+        $this->client->getCookieJar()->set($oldCookie);
+        $this->client->request(Request::METHOD_GET, '/user/profile');
+        $this->assertResponseIsSuccessful();
+        $oldCookie = $this->client->getCookieJar()->get(self::REMEMBER_ME_COOKIE);
+
+        // The reset happens elsewhere, without the cookie.
+        $this->client->getCookieJar()->clear();
+        $this->requestReset(self::USER_PHONE_NUMBER);
+        $this->setNewPasswordThroughTheLink($this->resetPathFromMail());
+        $this->assertResponseRedirects('/login');
+
+        $this->client->getCookieJar()->clear();
+        $this->client->getCookieJar()->set($oldCookie);
+        $this->client->request(Request::METHOD_GET, '/user/profile');
+        $this->assertResponseRedirects('/login');
     }
 
     public function testThePageWithTheTokenIsNotReportedToAnalytics(): void
