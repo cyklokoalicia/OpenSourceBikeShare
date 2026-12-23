@@ -6,7 +6,6 @@ return [
   'Add credit' => 'Add credit',
   'Confirm coupon' => 'Confirm coupon',
   'Phone number:' => 'Phone number:',
-  'User number:' => 'User number:',
   'Password:' => 'Password:',
   'Forgotten? Reset password' => 'Forgotten? Reset password',
   'Login' => 'Login',

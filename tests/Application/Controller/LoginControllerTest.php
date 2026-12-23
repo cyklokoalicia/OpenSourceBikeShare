@@ -68,4 +68,19 @@ class LoginControllerTest extends BikeSharingWebTestCase
 
         $this->assertResponseRedirects('/');
     }
+
+    public function testFormsAskForAPhoneNumberWhenSmsIsOff(): void
+    {
+        $this->setEnvVar('SMS_CONNECTOR', 'disabled');
+        // setUp has already booted a container, which keeps the env values it resolved.
+        $this->client->getKernel()->shutdown();
+
+        foreach (['/login', '/resetPassword'] as $url) {
+            $this->client->request(Request::METHOD_GET, $url);
+
+            $this->assertResponseIsSuccessful();
+            $this->assertSelectorTextContains('form', 'Phone number:');
+            $this->assertSelectorTextNotContains('form', 'User number:');
+        }
+    }
 }

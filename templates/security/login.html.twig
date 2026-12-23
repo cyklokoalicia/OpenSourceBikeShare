@@ -14,7 +14,7 @@
         <form action="{{ path('login') }}" method="post" class="form-signin">
             <div class="form-group">
                 <label for="username">
-                    {% if isSmsSystemEnabled %}{{ 'Phone number:'|trans }}{% else %}{{ 'User number:'|trans }}{% endif %}
+                    {{ 'Phone number:'|trans }}
                 </label>
                 <input type="text" id="username" name="number" value="{{ last_username }}" class="form-control" required autofocus>
             </div>

@@ -6,7 +6,6 @@ return [
     'Add credit' => 'Guthaben hinzufügen',
     'Confirm coupon' => 'Gutschein bestätigen',
     'Phone number:' => 'Telefonnummer:',
-    'User number:' => 'Benutzernummer:',
     'Password:' => 'Passwort:',
     'Forgotten? Reset password' => 'Vergessen? Passwort zurücksetzen',
     'Login' => 'Anmelden',

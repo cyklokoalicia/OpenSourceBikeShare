@@ -6,7 +6,6 @@ return [
     'Add credit' => 'Додати кредит',
     'Confirm coupon' => 'Підтвердити купон',
     'Phone number:' => 'Номер телефону:',
-    'User number:' => 'Номер користувача:',
     'Password:' => 'Пароль:',
     'Forgotten? Reset password' => 'Забули? Відновити пароль',
     'Login' => 'Увійти',

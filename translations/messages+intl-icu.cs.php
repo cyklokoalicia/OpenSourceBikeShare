@@ -6,7 +6,6 @@ return [
     'Add credit' => 'Přidat kredit',
     'Confirm coupon' => 'Potvrdit kupón',
     'Phone number:' => 'Telefonní číslo:',
-    'User number:' => 'Číslo uživatele:',
     'Password:' => 'Heslo:',
     'Forgotten? Reset password' => 'Zapomněli jste? Obnovit heslo',
     'Login' => 'Přihlášení',
