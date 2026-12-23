@@ -2,12 +2,13 @@
 
 declare(strict_types=1);
 
+use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Config\FrameworkConfig;
 
 return static function (
     FrameworkConfig $framework,
-    \Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator $container
+    ContainerConfigurator $container
 ): void {
     $framework->phpErrors()
         ->throw(false);

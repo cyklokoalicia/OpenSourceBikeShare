@@ -6,8 +6,7 @@ return static function (\Symfony\Config\SentryConfig $sentry) {
         ->httpConnectTimeout(2)
         ->httpTimeout(2)
         ->defaultIntegrations(true)
-        ->tracesSampler(\BikeShare\Sentry\TracesSampler::class)
-        ->beforeSend(\BikeShare\Sentry\ResetTokenRedactor::class)
+        ->tracesSampler(\BikeShare\Sentry\GbfsTracesSampler::class)
         ->attachStacktrace(true)
         ->ignoreExceptions([
             \Symfony\Component\Security\Core\Exception\AccessDeniedException::class,
