@@ -13,7 +13,7 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
         private readonly int $userId,
         private readonly string $number,
         private readonly string $email,
-        private readonly string $password,
+        private string $password,
         private readonly string $city,
         private readonly string $userName,
         private readonly int $privileges,
@@ -55,6 +55,14 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
     public function getPassword(): string
     {
         return $this->password;
+    }
+
+    /**
+     * For the password upgrader, which has to change the very object Symfony keeps in the session.
+     */
+    public function setPassword(string $password): void
+    {
+        $this->password = $password;
     }
 
     public function getUserIdentifier(): string

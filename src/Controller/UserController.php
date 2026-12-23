@@ -51,8 +51,8 @@ class UserController extends AbstractController
                 // A reset link mailed earlier would otherwise still overwrite the password just chosen.
                 $passwordResetRepository->deleteByUserId($user->getUserId());
 
-                // Keep this session signed in: with the old hash in the token the next request would see a
-                // changed user and log out. Other sessions and remember-me cookies are invalidated on purpose.
+                // This session stays signed in and gets a new remember-me cookie. Other sessions and
+                // remember-me cookies are invalidated on purpose.
                 $refreshedUser = $userProvider->refreshUser($user);
                 $tokenStorage->getToken()?->setUser($refreshedUser);
                 if ($request->cookies->has(self::REMEMBER_ME_COOKIE)) {

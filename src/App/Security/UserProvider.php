@@ -120,27 +120,21 @@ class UserProvider implements UserProviderInterface, PasswordUpgraderInterface
      */
     public function upgradePassword(PasswordAuthenticatedUserInterface $user, string $newHashedPassword): void
     {
+        if (!$user instanceof User) {
+            throw new UnsupportedUserException(sprintf('Invalid user class "%s".', $user::class));
+        }
+
         // By id: users.number is not unique, so matching on it would overwrite other accounts too.
-        $userId = $user->getUserId();
         $this->db->query(
             'UPDATE users SET password = :newHashedPassword WHERE userId = :userId',
             [
                 'newHashedPassword' => $newHashedPassword,
-                'userId' => $userId
+                'userId' => $user->getUserId()
             ]
         );
 
-        $user = new User(
-            $userId,
-            $user->getNumber(),
-            $user->getEmail(),
-            $newHashedPassword,
-            $user->getCity(),
-            $user->getUsername(),
-            $user->getPrivileges(),
-            $user->isNumberConfirmed(),
-            $user->getRegistrationDate(),
-        );
+        // On the given object: it is the one that goes into the session, and a stale hash there logs the user out.
+        $user->setPassword($newHashedPassword);
     }
 
     public function addUser(
