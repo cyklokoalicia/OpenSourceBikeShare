@@ -53,7 +53,7 @@ class HistoryRepository
                 'forceRentAction' => Action::FORCE_RENT->value,
             ],
         )->fetchAssoc();
-        if ($start === null || (int)$start['userId'] !== $userId || $start['pairActionId'] !== null) {
+        if ($start === null || (int)$start['userId'] !== $userId || (int)$start['pairActionId'] !== 0) {
             return null;
         }
         $closing = $this->db->query(
@@ -63,7 +63,7 @@ class HistoryRepository
                AND (h.pairActionId = :startId OR (h.id > :afterId AND (
                  paired.id IS NULL OR paired.bikeNum <> h.bikeNum
                  OR paired.action NOT IN (:rentAction, :forceRentAction)
-                 OR paired.id >= :latestStartId OR paired.pairActionId IS NOT NULL
+                 OR paired.id >= :latestStartId OR paired.pairActionId <> 0
                  OR h.time < paired.time OR h.time > :startTime
                  OR (h.action = :ordinaryReturn AND h.userId <> paired.userId)
                ))) LIMIT 1',
@@ -277,16 +277,18 @@ class HistoryRepository
         return new \DateTimeImmutable($result->fetchAssoc()['time']);
     }
 
-    public function findLastReturnTime(int $bikeNum, int $userId): ?\DateTimeImmutable
+    /** A return inserted by app:migrate_rental_history has exactly the time of the next start, so it does not count. */
+    public function findLastReturnTime(int $bikeNum, int $userId, \DateTimeImmutable $before): ?\DateTimeImmutable
     {
         $result = $this->db->query(
             "SELECT time FROM history
-             WHERE bikeNum = :bikeNum AND userId = :userId
+             WHERE bikeNum = :bikeNum AND userId = :userId AND time < :before
                AND action IN (:returnAction, :forceReturnAction)
              ORDER BY time DESC, id DESC LIMIT 1",
             [
                 'bikeNum' => $bikeNum,
                 'userId' => $userId,
+                'before' => $before->format('Y-m-d H:i:s'),
                 'returnAction' => Action::RETURN->value,
                 'forceReturnAction' => Action::FORCE_RETURN->value,
             ]

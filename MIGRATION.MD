@@ -113,7 +113,8 @@ The command can be rerun after interruption; it does not change bike state, char
 ### Repairing gaps
 
 `--repair` also inserts missing returns and deletes invalid rows. Back up the `history` table first,
-then look at the preview and decide whether these rules suit your data:
+then look at the preview and decide whether these rules suit your data. Run the repair at a quiet time,
+when few bikes are rented or returned; if a row changes meanwhile, the command stops and can be rerun.
 
 ```bash
 docker compose exec web php bin/console app:migrate_rental_history --repair --dry-run -v
@@ -124,8 +125,8 @@ It can be combined with `--bike`; rows without a bike are then left alone. The r
 
 1. A rental was never closed and an admin force-rented the bike: a `FORCERETURN` is inserted with the
    admin and the time of the forced rent, at the stand where the unclosed rental started.
-2. The same user rented the same bike twice within 2 seconds: the first `RENT` is deleted. The last one
-   stays with its lock code and its return.
+2. The same user rented the same bike twice within 2 seconds: the first `RENT` is deleted, but only if
+   nothing closes it or refers to it. The last one stays with its lock code and its return.
 3. A rental was never closed and the next event is an ordinary `RENT`: a `RETURN` by the first renter is
    inserted, at the time and the stand where the next rental started.
 4. A `RETURN` of bike 0, left by failed QR returns of old versions, is deleted.
@@ -141,4 +142,7 @@ are listed as `unknown_stand`, `unknown_holder` or `time_goes_backwards`. A rent
 stays open. Rows of rules 4 and 5 that are linked to other events are not deleted.
 
 Every deleted row is printed completely as JSON, times in UTC. Save the output: with it a row can be restored.
+Run `SET time_zone = '+00:00';` in the same session before inserting it. A row with an empty action also needs
+`SET sql_mode = '';` there if the server is in strict mode.
+
 The summary has one counter per rule. A second run finds nothing to repair.

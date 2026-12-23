@@ -11,6 +11,8 @@ use BikeShare\Test\Integration\BikeSharingKernelTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\Output;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
 
@@ -345,6 +347,78 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         self::assertStringContainsString('superseded_start: 3', $display);
         self::assertStringNotContainsString('inserted', $display);
         self::assertStringNotContainsString('deleted', $display);
+    }
+
+    public function testPairIdZeroCountsAsNoLinkInEveryRule(): void
+    {
+        $this->insertHistory([
+            [90, 0, Action::RETURN, 0, 4],
+            [100, 9100, Action::RENT, 0, 4, '2000-01-01 12:00:00', '1234', 7],
+            [110, 9100, Action::FORCE_RENT, 0, 5, '2000-01-02 12:00:00'],
+            [200, 9200, Action::RENT, 0, 4, '2000-01-01 12:00:00', '1234', 7],
+            [210, 9200, Action::RENT, 0, 5, '2000-01-02 12:00:00', '1234', 8],
+            [300, 9300, Action::RENT, 0, 4],
+            [301, 9300, Action::RENT, 0, 4],
+            [400, 9400, Action::CREDIT, 0, 4],
+        ]);
+        $this->db->query("UPDATE IGNORE history SET action = '' WHERE id = 400");
+        $this->assertRepair([90, 300, 400], [
+            [
+                'userId' => 5, 'bikeNum' => 9100, 'time' => '2000-01-02 12:00:00',
+                'action' => 'FORCERETURN', 'parameter' => '7', 'standId' => 7, 'pairActionId' => 100,
+            ],
+            [
+                'userId' => 4, 'bikeNum' => 9200, 'time' => '2000-01-02 12:00:00',
+                'action' => 'RETURN', 'parameter' => '8', 'standId' => 8, 'pairActionId' => 200,
+            ],
+        ]);
+        $display = $this->runMigration(['--repair' => true]);
+        self::assertSame(2, $this->counter('Recognized historical completions', $display));
+        $repository = self::getContainer()->get(HistoryRepository::class);
+        self::assertSame(110, $repository->findCurrentRentId(9100, 5));
+        self::assertSame(210, $repository->findCurrentRentId(9200, 5));
+    }
+
+    public function testRerunFinishesAnInterruptedRepair(): void
+    {
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 5, '2000-01-01 10:00:00', '1234', 7],
+            [110, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1111', 8],
+            [111, 9100, Action::RENT, null, 4, '2000-01-01 12:00:02', '2222', 8],
+            [112, 9100, Action::RETURN, 111, 4, '2000-01-01 13:00:00', '9'],
+            // Inserted by the interrupted run, which did not get to the deletion.
+            [120, 9100, Action::RETURN, 100, 5, '2000-01-01 12:00:02', '8', 8],
+        ]);
+        $display = $this->assertRepair([110], []);
+        self::assertSame(1, $this->counter('Recognized historical completions', $display));
+        self::assertSame(0, $this->counter('Returns inserted', $display));
+    }
+
+    public function testRowThatGetsALinkDuringTheRunIsNotDeleted(): void
+    {
+        $this->insertHistory([[90, 0, Action::RETURN, null, 4]]);
+        $output = new class (fn () => $this->insertHistory([[91, 9100, Action::CHANGE_CODE, 90, 4]])) extends Output {
+            public function __construct(private readonly \Closure $beforeDelete)
+            {
+                parent::__construct();
+            }
+
+            protected function doWrite(string $message, bool $newline): void
+            {
+                if (str_starts_with($message, 'Delete history')) {
+                    ($this->beforeDelete)();
+                }
+            }
+        };
+        $command = (new Application(self::$kernel))->find('app:migrate_rental_history');
+        $error = null;
+        try {
+            $command->run(new ArrayInput(['--repair' => true]), $output);
+        } catch (\RuntimeException $exception) {
+            $error = $exception->getMessage();
+        }
+        self::assertSame([90, 91], array_column($this->history(), 'id'));
+        self::assertSame('History 90 changed during migration; rerun the preview.', $error);
     }
 
     public function testDeletedRowsArePrintedAtEveryVerbosity(): void

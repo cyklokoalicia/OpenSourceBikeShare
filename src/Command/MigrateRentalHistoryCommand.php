@@ -376,7 +376,7 @@ class MigrateRentalHistoryCommand extends Command
     {
         foreach ($this->iterateInterruptedStarts($bikeNumber) as $interruption) {
             ['start' => $start, 'next' => $next] = $interruption;
-            if ($start['pairActionId'] !== null || $this->isRepeatedRent($start, $next)) {
+            if ((int)$start['pairActionId'] !== 0 || $this->isRepeatedRent($start, $next)) {
                 continue;
             }
             $forced = $next['action'] === Action::FORCE_RENT->value;
@@ -512,7 +512,8 @@ class MigrateRentalHistoryCommand extends Command
         $affected = $this->db->query(
             'INSERT INTO history (userId, bikeNum, time, action, parameter, standId, pairActionId)
              SELECT :userId, s.bikeNum, :time, :action, :parameter, :standId, s.id FROM history s
-             WHERE s.id = :pairActionId AND s.bikeNum = :bikeNum AND s.pairActionId IS NULL
+             WHERE s.id = :pairActionId AND s.bikeNum = :bikeNum
+               AND (s.pairActionId IS NULL OR s.pairActionId = 0)
                AND NOT EXISTS (SELECT 1 FROM history r WHERE r.pairActionId = s.id)',
             $row,
         )->rowCount();
@@ -526,11 +527,13 @@ class MigrateRentalHistoryCommand extends Command
     private function deleteRow(array $row): void
     {
         $conditions = array_map(
-            static fn (string $column): string => sprintf('`%1$s` <=> :%1$s', $column),
+            static fn (string $column): string => sprintf('h.`%1$s` <=> :%1$s', $column),
             array_keys($row),
         );
+        // A join, because MySQL does not allow a subquery on the table that rows are deleted from.
         $affected = $this->db->query(
-            'DELETE FROM history WHERE ' . implode(' AND ', $conditions),
+            'DELETE h FROM history h LEFT JOIN history r ON r.pairActionId = h.id
+             WHERE r.id IS NULL AND ' . implode(' AND ', $conditions),
             $row,
         )->rowCount();
         if ($affected !== 1) {
@@ -575,7 +578,7 @@ class MigrateRentalHistoryCommand extends Command
             if (
                 $bikeId <= 0 || !in_array($action, [Action::RENT, Action::FORCE_RENT], true)
                 || !in_array($start['action'] ?? null, [Action::RENT->value, Action::FORCE_RENT->value], true)
-                || $start['afterRevert'] || (int)$start['userId'] <= 0 || $start['pairActionId'] !== null
+                || $start['afterRevert'] || (int)$start['userId'] <= 0 || (int)$start['pairActionId'] !== 0
             ) {
                 continue;
             }

@@ -35,7 +35,7 @@ class RentalCreditCalculator
         $totalCreditChange = 0;
 
         // if the bike is returned and rented again within 10 minutes, a user will not have new free time.
-        $returnTime = $this->historyRepository->findLastReturnTime($bikeNum, $userId);
+        $returnTime = $this->historyRepository->findLastReturnTime($bikeNum, $userId, $startTime);
         if ($returnTime !== null) {
             if (($startTime->getTimestamp() - $returnTime->getTimestamp()) < 10 * 60 && $timeDiff > 5 * 60) {
                 $rerentFee = $this->creditSystem->getRentalFee();
