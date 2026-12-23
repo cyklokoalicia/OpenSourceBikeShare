@@ -60,6 +60,9 @@ return function (SecurityConfig $security) {
         ->loginPath('login')
         ->checkPath('login');
     $mainFirewall
+        ->loginThrottling()
+        ->limiter(\BikeShare\App\Security\LoginRateLimiter::class);
+    $mainFirewall
         ->logout()
         ->path('logout')
         ->target('/');

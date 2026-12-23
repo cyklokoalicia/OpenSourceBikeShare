@@ -95,6 +95,7 @@ Configuration is managed via environment variables in `.env.dev` (development) o
 - `SYSTEM_ZOOM` — default map zoom level.
 - `SYSTEM_RULES` — URL to the system rules page.
 - `USER_BIKE_LIMIT_AFTER_REGISTRATION` — number of bikes a new user can rent (`0` recommended for community systems).
+- `TRUSTED_PROXIES` — comma-separated addresses or CIDR ranges of your own reverse proxies, nothing else. Set it when a proxy (including the bundled Nginx) stands in front of the application; empty behind a proxy means that all users share one IP limit for failed logins and password reset requests.
 
 Database setup
 ----------

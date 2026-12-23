@@ -40,6 +40,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/Problem"
   /auth/refresh:
     post:
       summary: Rotate refresh token and return new tokens

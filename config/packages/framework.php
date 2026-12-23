@@ -29,6 +29,13 @@ return static function (
     // Empty by default: any host is accepted, as before the variable existed.
     $container->parameters()->set('env(TRUSTED_HOSTS)', '');
 
+    // Behind a reverse proxy the client address comes from X-Forwarded-For, but only if the request arrives from
+    // one of these proxies: login and password reset limits are per client address, so it must not be forgeable.
+    $framework->trustedProxies('%env(TRUSTED_PROXIES)%');
+    $framework->trustedHeaders(['x-forwarded-for', 'x-forwarded-proto']);
+    // Empty by default: no proxy is trusted.
+    $container->parameters()->set('env(TRUSTED_PROXIES)', '');
+
     $cache = $framework->cache();
 
     $cache->pool('cache.static')
@@ -58,6 +65,21 @@ return static function (
         ->lockFactory(null)
         ->limit(3)
         ->interval('1 hour');
+
+    // Failed logins, shared by the web form and the API (see LoginRateLimiter): per phone number and IP against
+    // guessing one password, per IP against trying many numbers.
+    $framework->rateLimiter()
+        ->limiter('login_number')
+        ->policy('fixed_window')
+        ->lockFactory(null)
+        ->limit(10)
+        ->interval('15 minutes');
+    $framework->rateLimiter()
+        ->limiter('login_ip')
+        ->policy('fixed_window')
+        ->lockFactory(null)
+        ->limit(100)
+        ->interval('15 minutes');
 
     $framework
         ->defaultLocale('en')
