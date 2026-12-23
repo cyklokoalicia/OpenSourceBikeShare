@@ -6,10 +6,13 @@ namespace BikeShare\Test\Integration\Command;
 
 use BikeShare\Db\DbInterface;
 use BikeShare\Enum\Action;
+use BikeShare\Repository\HistoryRepository;
 use BikeShare\Test\Integration\BikeSharingKernelTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\Output;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
 
@@ -17,7 +20,6 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
 {
     private const REVERSED_PAIR_BIKE = 9110;
     private const CONFLICTING_LINK_BIKE = 9280;
-    private ?string $repairsFile = null;
     private CommandTester $tester;
     private DbInterface $db;
 
@@ -32,276 +34,491 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
 
     protected function tearDown(): void
     {
-        if ($this->repairsFile !== null) {
-            unlink($this->repairsFile);
-        }
         parent::tearDown();
         unset($this->tester, $this->db);
         gc_collect_cycles();
     }
 
-    public function testReviewedRepairsPreserveLatestCodeAndRecognizeBackfilledPairs(): void
-    {
-        $plan = $this->reviewedPlan();
-        $before = $this->history();
-        $file = $this->writeRepairs($plan);
-        $this->tester->execute(['--repairs' => $file, '--dry-run' => true]);
-        $this->tester->assertCommandIsSuccessful();
-        self::assertSame($before, $this->history());
-        self::assertMatchesRegularExpression('/Reviewed rows to delete\s+3/', $this->tester->getDisplay());
-        self::assertMatchesRegularExpression('/Historical completions to insert\s+1/', $this->tester->getDisplay());
-        self::assertStringNotContainsString('superseded_start:', $this->tester->getDisplay());
-        $this->tester->execute(['--repairs' => $file]);
-        $this->tester->assertCommandIsSuccessful();
-        $after = $this->history();
-        $expected = array_values(array_filter(
-            $before,
-            static fn (array $row): bool => !in_array($row['id'], [200, 300, 301]),
-        ));
-        self::assertSame($expected, array_slice($after, 0, -1));
-        $added = $after[count($after) - 1];
-        unset($added['id']);
-        self::assertEquals($plan['insert'][0]['event'], $added);
-        self::assertSame('9876', array_column($after, null, 'id')[201]['parameter']);
-        self::assertSame(201, array_column($after, null, 'id')[202]['pairActionId']);
-        foreach ([['--repairs' => $file], ['--dry-run' => true]] as $options) {
-            $this->tester->execute($options);
-            $this->tester->assertCommandIsSuccessful();
-            self::assertSame($after, $this->history());
-            self::assertMatchesRegularExpression(
-                '/Recognized historical completions\s+1/',
-                $this->tester->getDisplay(),
-            );
-            self::assertStringNotContainsString('superseded_start:', $this->tester->getDisplay());
-            self::assertStringNotContainsString('force_return_after_return:', $this->tester->getDisplay());
-        }
-    }
-
-    public function testRerunReportsReviewedRepairsAsAlreadyApplied(): void
-    {
-        $file = $this->writeRepairs($this->reviewedPlan());
-        $this->tester->execute(['--repairs' => $file]);
-        $this->tester->assertCommandIsSuccessful();
-        self::assertMatchesRegularExpression('/Reviewed rows deleted\s+3/', $this->tester->getDisplay());
-        self::assertMatchesRegularExpression('/Historical completions inserted\s+1/', $this->tester->getDisplay());
-        self::assertMatchesRegularExpression('/Reviewed deletions already applied\s+0/', $this->tester->getDisplay());
-        self::assertMatchesRegularExpression('/Reviewed completions already applied\s+0/', $this->tester->getDisplay());
-        $after = $this->history();
-        $runs = [
-            [['--repairs' => $file, '--dry-run' => true], 'to delete', 'to insert'],
-            [['--repairs' => $file], 'deleted', 'inserted'],
-        ];
-        foreach ($runs as [$options, $deleted, $inserted]) {
-            $this->tester->execute($options);
-            $this->tester->assertCommandIsSuccessful();
-            $display = $this->tester->getDisplay();
-            self::assertSame($after, $this->history());
-            self::assertMatchesRegularExpression('/Reviewed rows ' . $deleted . '\s+0/', $display);
-            self::assertMatchesRegularExpression('/Historical completions ' . $inserted . '\s+0/', $display);
-            self::assertMatchesRegularExpression('/Reviewed deletions already applied\s+3/', $display);
-            self::assertMatchesRegularExpression('/Reviewed completions already applied\s+1/', $display);
-        }
-    }
-
-    public function testReviewedRepairsRespectBikeFilterIncludingDeletions(): void
-    {
-        $plan = $this->reviewedPlan();
-        $before = $this->history();
-        $this->tester->execute(['--repairs' => $this->writeRepairs($plan), '--bike' => 9100]);
-        $this->tester->assertCommandIsSuccessful();
-        $after = $this->history();
-        self::assertSame($before, array_slice($after, 0, -1));
-        self::assertSame(100, $after[count($after) - 1]['pairActionId']);
-        self::assertMatchesRegularExpression('/Reviewed rows deleted\s+0/', $this->tester->getDisplay());
-    }
-
-    #[DataProvider('invalidReviewedRepairs')]
-    public function testReviewedRepairsPreflightRejectsChangesBeforeAnyWrites(string $problem, string $message): void
-    {
-        $plan = $this->reviewedPlan();
-        switch ($problem) {
-            case 'stale station':
-                $plan['insert'][0]['start']['standId'] = 9;
-                break;
-            case 'missing original field':
-                unset($plan['delete'][0]['event']['parameter']);
-                break;
-            case 'referenced deletion':
-                $this->insertHistory([[400, 9900, Action::CHANGE_CODE, 300, 4]]);
-                break;
-            case 'existing different completion':
-                $this->insertHistory([[400, 9100, Action::FORCE_RETURN, 100, 5, '2000-01-02 12:00:00']]);
-                break;
-            case 'different bike':
-                $plan['insert'][0]['event']['bikeNum'] = 9999;
-                break;
-            case 'different holder':
-                $plan['insert'][0]['event']['action'] = Action::RETURN->value;
-                break;
-            case 'completion after next start':
-                $plan['insert'][0]['event']['time'] = '2000-01-03 12:00:00';
-                break;
-            case 'nonadjacent next start':
-                $this->insertHistory([[105, 9100, Action::REVERT, null, 4]]);
-                break;
-            case 'known action deletion':
-                $plan['delete'][1]['reason'] = 'unknown_action';
-                break;
-            case 'invalid timestamp':
-                $plan['insert'][0]['event']['time'] = '2000-01-01 13:invalid';
-                break;
-            case 'missing origin station':
-                $plan['insert'][0]['event']['standId'] = null;
-                break;
-            case 'unknown top-level key':
-                $plan['deletes'] = $plan['delete'];
-                unset($plan['delete']);
-                break;
-            case 'delete is not a list':
-                $plan['delete'] = ['first' => $plan['delete'][0]];
-                break;
-            case 'delete without event':
-                unset($plan['delete'][2]['event']);
-                break;
-            case 'delete with ID 0':
-                $plan['delete'][2]['event']['id'] = 0;
-                break;
-            case 'insert with a missing field':
-                unset($plan['insert'][0]['next']);
-                break;
-            case 'insert with an unknown key':
-                $plan['insert'][0]['statr'] = $plan['insert'][0]['start'];
-                break;
-        }
-        $before = $this->history();
-        $error = null;
-        try {
-            $this->tester->execute(['--repairs' => $this->writeRepairs($plan)]);
-        } catch (\RuntimeException $exception) {
-            $error = $exception;
-        }
-        self::assertNotNull($error, 'Expected the reviewed repair to be rejected.');
-        // PDOException extends RuntimeException; an SQL error is not a rejection.
-        self::assertSame(\RuntimeException::class, $error::class, $error->getMessage());
-        self::assertSame($message, $error->getMessage());
-        self::assertSame($before, $this->history());
-    }
-
-    public static function invalidReviewedRepairs(): iterable
-    {
-        yield 'stale station' => [
-            'stale station',
-            'History 100 differs from the reviewed original.',
-        ];
-        yield 'missing original field' => [
-            'missing original field',
-            'delete[0].event must contain exactly: '
-                . 'id, userId, bikeNum, time, action, parameter, standId, pairActionId.',
-        ];
-        yield 'referenced deletion' => [
-            'referenced deletion',
-            'History 300 is referenced; cannot delete it.',
-        ];
-        yield 'existing different completion' => [
-            'existing different completion',
-            'History 100 already has a different completion.',
-        ];
-        yield 'different bike' => [
-            'different bike',
-            'Invalid reviewed completion for history 100.',
-        ];
-        yield 'different holder' => [
-            'different holder',
-            'Invalid reviewed completion for history 100.',
-        ];
-        yield 'completion after next start' => [
-            'completion after next start',
-            'Invalid reviewed completion for history 100.',
-        ];
-        yield 'nonadjacent next start' => [
-            'nonadjacent next start',
-            'Invalid reviewed completion for history 100.',
-        ];
-        yield 'known action deletion' => [
-            'known action deletion',
-            'The reviewed unknown action is no longer empty.',
-        ];
-        yield 'missing origin station' => [
-            'missing origin station',
-            'insert[0].event has an invalid standId.',
-        ];
-        yield 'invalid timestamp' => [
-            'invalid timestamp',
-            'insert[0].event has an invalid time.',
-        ];
-        yield 'unknown top-level key' => [
-            'unknown top-level key',
-            'Unknown reviewed repairs key "deletes".',
-        ];
-        yield 'delete is not a list' => [
-            'delete is not a list',
-            'Reviewed repairs "delete" must be a list.',
-        ];
-        yield 'delete without event' => [
-            'delete without event',
-            'delete[2] must contain exactly: reason, event.',
-        ];
-        yield 'delete with ID 0' => [
-            'delete with ID 0',
-            'delete[2].event has an invalid id.',
-        ];
-        yield 'insert with a missing field' => [
-            'insert with a missing field',
-            'insert[0] must contain exactly: start, next, event.',
-        ];
-        yield 'insert with an unknown key' => [
-            'insert with an unknown key',
-            'insert[0] must contain exactly: start, next, event.',
-        ];
-    }
-
-    private function reviewedPlan(): array
+    public function testLateCompletionsOfOlderRentalsAreRecognized(): void
     {
         $this->insertHistory([
             [100, 9100, Action::RENT, null, 4],
             [110, 9100, Action::FORCE_RENT, null, 5, '2000-01-02 12:00:00'],
             [111, 9100, Action::RETURN, 110, 5, '2000-01-02 13:00:00'],
-            [200, 9200, Action::RENT, null, 4],
-            [201, 9200, Action::RENT, null, 4, '2000-01-01 12:00:01', '9876'],
-            [202, 9200, Action::REVERT, 201, 5, '2000-01-01 12:00:02'],
-            [300, 0, Action::RETURN, null, 4],
-            [301, 2, Action::CHANGE_CODE, 0, 1],
+            [120, 9100, Action::FORCE_RETURN, 100, 5, '2000-01-02 12:00:00'],
         ]);
-        $this->db->query("UPDATE IGNORE history SET action = '' WHERE id = 301");
-        $rows = array_column($this->history(), null, 'id');
-
-        return [
-            'version' => 1,
-            'description' => 'Reviewed repairs',
-            'delete' => [
-                ['reason' => 'duplicate_start', 'event' => $rows[200], 'keep' => $rows[201]],
-                ['reason' => 'failed_qr_return', 'event' => $rows[300]],
-                ['reason' => 'unknown_action', 'event' => $rows[301]],
-            ],
-            'insert' => [[
-                // Review annotations; the command does not read them.
-                'reason' => 'Reviewed', 'station_source' => ['history' => 100],
-                'time_is_inferred' => true, 'received_id' => 1,
-                'start' => $rows[100], 'next' => $rows[110],
-                'event' => [
-                    'userId' => 5, 'bikeNum' => 9100, 'time' => '2000-01-02 12:00:00',
-                    'action' => Action::FORCE_RETURN->value, 'parameter' => '1', 'standId' => 1, 'pairActionId' => 100,
-                ],
-            ]],
-        ];
+        $before = $this->history();
+        $display = $this->runMigration([]);
+        self::assertSame($before, $this->history());
+        self::assertSame(1, $this->counter('Recognized historical completions', $display));
+        self::assertStringNotContainsString('superseded_start:', $display);
+        self::assertStringNotContainsString('force_return_after_return:', $display);
     }
 
-    private function writeRepairs(array $plan): string
+    public function testRepairClosesStartInterruptedByForcedRent(): void
     {
-        $this->repairsFile = tempnam(sys_get_temp_dir(), 'rental-repairs-');
-        file_put_contents($this->repairsFile, json_encode($plan, JSON_THROW_ON_ERROR));
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [101, 9100, Action::CHANGE_CODE, null, 6],
+            [110, 9100, Action::FORCE_RENT, null, 5, '2000-01-02 12:00:00'],
+            [111, 9100, Action::RETURN, 110, 5, '2000-01-02 13:00:00', '8'],
+        ]);
+        $display = $this->assertRepair([], [[
+            'userId' => 5, 'bikeNum' => 9100, 'time' => '2000-01-02 12:00:00',
+            'action' => 'FORCERETURN', 'parameter' => '7', 'standId' => 7, 'pairActionId' => 100,
+        ]]);
+        self::assertSame(1, $this->counter('Forced returns inserted', $display));
+        self::assertStringNotContainsString('superseded_start', $display);
+    }
 
-        return $this->repairsFile;
+    public function testRepairClosesStartInterruptedByOrdinaryRent(): void
+    {
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [110, 9100, Action::RENT, null, 5, '2000-01-02 12:00:00', '1234', 9],
+            [111, 9100, Action::RETURN, 110, 5, '2000-01-02 13:00:00', '8'],
+        ]);
+        $display = $this->assertRepair([], [[
+            'userId' => 4, 'bikeNum' => 9100, 'time' => '2000-01-02 12:00:00',
+            'action' => 'RETURN', 'parameter' => '9', 'standId' => 9, 'pairActionId' => 100,
+        ]]);
+        self::assertSame(1, $this->counter('Returns inserted', $display));
+    }
+
+    #[DataProvider('repeatedRents')]
+    public function testRepairDeletesRepeatedRentWithinTwoSeconds(string $time, array $deleted, array $inserted): void
+    {
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1111', 7],
+            [101, 9100, Action::RENT, null, 4, $time, '2222', 7],
+            [102, 9100, Action::RETURN, null, 4, '2000-01-01 13:00:00', '8'],
+        ]);
+        $display = $this->assertRepair($deleted, $inserted);
+        $rows = array_column($this->history(), null, 'id');
+        self::assertSame('2222', $rows[101]['parameter']);
+        self::assertSame(101, $rows[102]['pairActionId']);
+        self::assertSame(count($deleted), $this->counter('Repeated rents deleted', $display));
+        self::assertSame(count($inserted), $this->counter('Returns inserted', $display));
+    }
+
+    public static function repeatedRents(): iterable
+    {
+        yield 'same second' => ['2000-01-01 12:00:00', [100], []];
+        yield 'two seconds' => ['2000-01-01 12:00:02', [100], []];
+        yield 'three seconds' => ['2000-01-01 12:00:03', [], [[
+            'userId' => 4, 'bikeNum' => 9100, 'time' => '2000-01-01 12:00:03',
+            'action' => 'RETURN', 'parameter' => '7', 'standId' => 7, 'pairActionId' => 100,
+        ]]];
+    }
+
+    public function testRepairKeepsRentsThatOnlyLookRepeated(): void
+    {
+        $this->insertHistory([
+            // Another user.
+            [100, 9100, Action::RENT, null, 4],
+            [101, 9100, Action::RENT, null, 5],
+            // Already closed.
+            [200, 9200, Action::RENT, null, 4],
+            [201, 9200, Action::RETURN, 200, 4],
+            [202, 9200, Action::RENT, null, 4],
+            [300, 9300, Action::RENT, null, 4],
+            [301, 9300, Action::RENT, null, 4],
+            [302, 9300, Action::RETURN, 300, 4],
+            // Another row points to the first rent.
+            [400, 9400, Action::RENT, null, 4],
+            [401, 9400, Action::RENT, null, 4],
+            [402, 9900, Action::CHANGE_CODE, 400, 4],
+            // Not adjacent.
+            [500, 9500, Action::RENT, null, 4],
+            [501, 9500, Action::RETURN, null, 5],
+            [502, 9500, Action::RENT, null, 4],
+        ]);
+        $this->assertRepair([], []);
+    }
+
+    public function testRepairKeepsLastOfThreeRepeatedRentsAndClosesTheRentalBeforeThem(): void
+    {
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 5, '2000-01-01 10:00:00', '1234', 7],
+            [101, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00'],
+            [102, 9100, Action::RENT, null, 4, '2000-01-01 12:00:01'],
+            [103, 9100, Action::RENT, null, 4, '2000-01-01 12:00:02', '3333', 8],
+        ]);
+        $this->assertRepair([101, 102], [[
+            'userId' => 5, 'bikeNum' => 9100, 'time' => '2000-01-01 12:00:02',
+            'action' => 'RETURN', 'parameter' => '8', 'standId' => 8, 'pairActionId' => 100,
+        ]]);
+    }
+
+    public function testLinksUncoveredByDeletingARepeatedRentAreFixedInTheSameRun(): void
+    {
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 10:00:00'],
+            [101, 9100, Action::RETURN, 100, 4, '2000-01-01 11:00:00'],
+            [102, 9100, Action::RENT, 101, 4, '2000-01-01 12:00:00', '1111'],
+            [103, 9100, Action::RENT, 101, 4, '2000-01-01 12:00:01', '2222'],
+            [104, 9100, Action::RETURN, 100, 4, '2000-01-01 13:00:00'],
+        ]);
+        $this->assertRepair([102], []);
+        $rows = array_column($this->history(), null, 'id');
+        self::assertNull($rows[103]['pairActionId']);
+        self::assertSame(103, $rows[104]['pairActionId']);
+    }
+
+    public function testRepairDeletesFailedQrReturnsAndUnknownActionsOfBikes(): void
+    {
+        $this->insertHistory([
+            [100, 0, Action::RETURN, null, 4],
+            [101, 0, Action::CREDIT, null, 0],
+            [102, 0, Action::CREDIT, null, 4],
+            [103, 0, Action::RENT, null, 4],
+            [104, 0, Action::RETURN, null, 4],
+            [105, 0, Action::RETURN, 200, 4],
+            [106, 0, Action::RETURN, null, 4],
+            [107, 9900, Action::CHANGE_CODE, 106, 4],
+            [200, 9200, Action::RENT, null, 4],
+            [201, 9200, Action::CREDIT, 0, 4, '2000-01-01 12:00:00', '<info>ü</info>'],
+            [202, 9200, Action::RETURN, null, 4],
+            [203, 9200, Action::CREDIT, 200, 4],
+        ]);
+        $this->db->query("UPDATE IGNORE history SET action = '' WHERE id IN (101, 102, 201, 203)");
+        $display = $this->assertRepair([100, 201], []);
+        self::assertStringContainsString('"parameter":"<info>ü</info>"', $display);
+        self::assertSame(1, $this->counter('Failed QR returns deleted', $display));
+        self::assertSame(1, $this->counter('Unknown actions deleted', $display));
+        self::assertSame(103, array_column($this->history(), null, 'id')[104]['pairActionId']);
+    }
+
+    public function testReturnIsLinkedInTheRunThatDeletesTheUnknownActionBeforeIt(): void
+    {
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 4],
+            [101, 9100, Action::CREDIT, null, 4],
+            [102, 9100, Action::RETURN, null, 4],
+        ]);
+        $this->db->query("UPDATE IGNORE history SET action = '' WHERE id = 101");
+        $this->assertRepair([101], []);
+        self::assertSame(100, $this->history()[1]['pairActionId']);
+    }
+
+    public function testRepairUsesTheOriginStandThroughAChainOfHandovers(): void
+    {
+        $this->insertHistory([
+            [90, 9100, Action::RETURN, null, 6, '2000-01-01 09:00:00', '7'],
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00'],
+            [110, 9100, Action::FORCE_RENT, null, 5, '2000-01-02 12:00:00'],
+            [120, 9100, Action::FORCE_RENT, null, 6, '2000-01-03 12:00:00'],
+        ]);
+        $this->assertRepair([], [
+            [
+                'userId' => 5, 'bikeNum' => 9100, 'time' => '2000-01-02 12:00:00',
+                'action' => 'FORCERETURN', 'parameter' => '7', 'standId' => 7, 'pairActionId' => 100,
+            ],
+            [
+                'userId' => 6, 'bikeNum' => 9100, 'time' => '2000-01-03 12:00:00',
+                'action' => 'FORCERETURN', 'parameter' => '7', 'standId' => 7, 'pairActionId' => 110,
+            ],
+        ]);
+    }
+
+    public function testRepairUsesTheStandOfALateCompletion(): void
+    {
+        $this->insertHistory([
+            [90, 9100, Action::RETURN, null, 6, '2000-01-01 09:00:00', '7'],
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00'],
+            [110, 9100, Action::RENT, null, 5, '2000-01-02 12:00:00'],
+            [120, 9100, Action::FORCE_RENT, null, 6, '2000-01-03 12:00:00'],
+            [130, 9100, Action::RETURN, 100, 4, '2000-01-01 13:00:00', '8'],
+        ]);
+        $this->assertRepair([], [[
+            'userId' => 6, 'bikeNum' => 9100, 'time' => '2000-01-03 12:00:00',
+            'action' => 'FORCERETURN', 'parameter' => '8', 'standId' => 8, 'pairActionId' => 110,
+        ]]);
+    }
+
+    /** @param list<array{int, int, Action, ?int, int, 5?: string, 6?: string, 7?: int}> $rows */
+    #[DataProvider('unrepairableStarts')]
+    public function testUnrepairableStartsAreReportedAndLeftOpen(array $rows, string $reason): void
+    {
+        $this->insertHistory($rows);
+        $display = $this->assertRepair([], []);
+        self::assertStringContainsString(sprintf('Skip history 100 (bike 9100): %s', $reason), $display);
+    }
+
+    public static function unrepairableStarts(): iterable
+    {
+        yield 'no stand before a handover' => [[
+            [100, 9100, Action::RENT, null, 4],
+            [110, 9100, Action::FORCE_RENT, null, 5],
+        ], 'unknown_stand'];
+        yield 'stand of the preceding return is unreadable' => [[
+            [80, 9100, Action::RETURN, null, 4, '2000-01-01 08:00:00', '7'],
+            [90, 9100, Action::RETURN, null, 4, '2000-01-01 09:00:00', ''],
+            [100, 9100, Action::RENT, null, 4],
+            [110, 9100, Action::FORCE_RENT, null, 5],
+        ], 'unknown_stand'];
+        // The return before the open rental does not tell where the next rental started.
+        yield 'no stand of the next ordinary rental' => [[
+            [90, 9100, Action::RETURN, null, 4, '2000-01-01 09:00:00', '7'],
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [110, 9100, Action::RENT, null, 5],
+        ], 'unknown_stand'];
+        yield 'time goes backwards' => [[
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [110, 9100, Action::FORCE_RENT, null, 5, '2000-01-01 11:00:00'],
+        ], 'time_goes_backwards'];
+        yield 'unknown renter' => [[
+            [100, 9100, Action::RENT, null, 0, '2000-01-01 12:00:00', '1234', 7],
+            [110, 9100, Action::FORCE_RENT, null, 5],
+        ], 'unknown_holder'];
+        yield 'unknown next actor' => [[
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [110, 9100, Action::FORCE_RENT, null, 0],
+        ], 'unknown_holder'];
+        yield 'last event' => [[
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+        ], 'no_return'];
+    }
+
+    public function testRepairLeavesServiceRowsOfARevertAlone(): void
+    {
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [101, 9100, Action::REVERT, 100, 5, '2000-01-01 13:00:00', '7|1234'],
+            [102, 9100, Action::RENT, null, 5, '2000-01-01 13:00:00', '1234'],
+            [103, 9100, Action::RETURN, null, 5, '2000-01-01 13:00:00', '7'],
+            // The return of the service pair is missing.
+            [200, 9200, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [201, 9200, Action::REVERT, 200, 5, '2000-01-01 13:00:00', '7|1234'],
+            [202, 9200, Action::RENT, null, 5, '2000-01-01 13:00:00', '1234', 7],
+            [203, 9200, Action::RENT, null, 5, '2000-01-01 13:00:01', '1234', 7],
+            [300, 9300, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [301, 9300, Action::REVERT, 300, 5, '2000-01-01 13:00:00', '7|1234'],
+            [302, 9300, Action::RENT, null, 5, '2000-01-01 13:00:00', '1234', 7],
+            [303, 9300, Action::FORCE_RENT, null, 6, '2000-01-02 13:00:00'],
+            // The service rent was written before the revert, and the canceled rental is ambiguous.
+            [400, 9400, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [401, 9400, Action::RENT, null, 0, '2000-01-01 13:00:00', '1234', 7],
+            [402, 9400, Action::REVERT, 99999, 5, '2000-01-01 13:00:00', '7|1234'],
+            [403, 9400, Action::RETURN, null, 0, '2000-01-01 13:00:00', '7'],
+        ]);
+        $this->assertRepair([], []);
+    }
+
+    public function testRepairRespectsBikeFilter(): void
+    {
+        $this->insertHistory([
+            [90, 0, Action::RETURN, null, 4],
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [110, 9100, Action::FORCE_RENT, null, 5],
+            [200, 9200, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [210, 9200, Action::FORCE_RENT, null, 5],
+            [300, 9300, Action::RENT, null, 4],
+            [301, 9300, Action::RENT, null, 4],
+            [400, 9400, Action::CREDIT, null, 4],
+        ]);
+        $this->db->query("UPDATE IGNORE history SET action = '' WHERE id = 400");
+        $this->assertRepair([], [[
+            'userId' => 5, 'bikeNum' => 9100, 'time' => '2000-01-01 12:00:00',
+            'action' => 'FORCERETURN', 'parameter' => '7', 'standId' => 7, 'pairActionId' => 100,
+        ]], ['--bike' => 9100]);
+        $this->assertRepair([300], [], ['--bike' => 9300]);
+        $this->assertRepair([400], [], ['--bike' => 9400]);
+    }
+
+    public function testPairIdZeroCountsAsNoLinkInEveryRule(): void
+    {
+        $this->insertHistory([
+            [90, 0, Action::RETURN, 0, 4],
+            [100, 9100, Action::RENT, 0, 4, '2000-01-01 12:00:00', '1234', 7],
+            [110, 9100, Action::FORCE_RENT, 0, 5, '2000-01-02 12:00:00'],
+            [200, 9200, Action::RENT, 0, 4, '2000-01-01 12:00:00', '1234', 7],
+            [210, 9200, Action::RENT, 0, 5, '2000-01-02 12:00:00', '1234', 8],
+            [300, 9300, Action::RENT, 0, 4],
+            [301, 9300, Action::RENT, 0, 4],
+            [400, 9400, Action::CREDIT, 0, 4],
+        ]);
+        $this->db->query("UPDATE IGNORE history SET action = '' WHERE id = 400");
+        $this->assertRepair([90, 300, 400], [
+            [
+                'userId' => 5, 'bikeNum' => 9100, 'time' => '2000-01-02 12:00:00',
+                'action' => 'FORCERETURN', 'parameter' => '7', 'standId' => 7, 'pairActionId' => 100,
+            ],
+            [
+                'userId' => 4, 'bikeNum' => 9200, 'time' => '2000-01-02 12:00:00',
+                'action' => 'RETURN', 'parameter' => '8', 'standId' => 8, 'pairActionId' => 200,
+            ],
+        ]);
+        $display = $this->runMigration([]);
+        self::assertSame(2, $this->counter('Recognized historical completions', $display));
+        $repository = self::getContainer()->get(HistoryRepository::class);
+        self::assertSame(110, $repository->findCurrentRentId(9100, 5));
+        self::assertSame(210, $repository->findCurrentRentId(9200, 5));
+    }
+
+    public function testRerunFinishesAnInterruptedRepair(): void
+    {
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 5, '2000-01-01 10:00:00', '1234', 7],
+            [110, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1111', 8],
+            [111, 9100, Action::RENT, null, 4, '2000-01-01 12:00:02', '2222', 8],
+            [112, 9100, Action::RETURN, 111, 4, '2000-01-01 13:00:00', '9'],
+            // Inserted by the interrupted run, which did not get to the deletion.
+            [120, 9100, Action::RETURN, 100, 5, '2000-01-01 12:00:02', '8', 8],
+        ]);
+        $display = $this->assertRepair([110], []);
+        self::assertSame(1, $this->counter('Recognized historical completions', $display));
+        self::assertSame(0, $this->counter('Returns inserted', $display));
+    }
+
+    public function testRowThatGetsALinkDuringTheRunIsNotDeleted(): void
+    {
+        $this->insertHistory([[90, 0, Action::RETURN, null, 4]]);
+        $output = new class (fn () => $this->insertHistory([[91, 9100, Action::CHANGE_CODE, 90, 4]])) extends Output {
+            public function __construct(private readonly \Closure $beforeDelete)
+            {
+                parent::__construct();
+            }
+
+            protected function doWrite(string $message, bool $newline): void
+            {
+                if (str_starts_with($message, 'Delete history')) {
+                    ($this->beforeDelete)();
+                }
+            }
+        };
+        $command = (new Application(self::$kernel))->find('app:migrate_rental_history');
+        $error = null;
+        try {
+            $command->run(new ArrayInput([]), $output);
+        } catch (\RuntimeException $exception) {
+            $error = $exception->getMessage();
+        }
+        self::assertSame([90, 91], array_column($this->history(), 'id'));
+        self::assertSame('History 90 changed during migration; rerun the preview.', $error);
+    }
+
+    public function testTimesAreUtcWhateverTheTimezoneOfTheServerIs(): void
+    {
+        $this->db->query("SET time_zone = '+00:00'");
+        $this->insertHistory([
+            [90, 0, Action::RETURN, null, 4, '2014-11-11 23:00:00'],
+            [100, 9100, Action::RENT, null, 4, '2014-11-11 22:00:00'],
+            [101, 9100, Action::RETURN, 100, 5, '2014-11-11 23:00:00'],
+            [200, 9200, Action::RENT, null, 4, '2014-11-12 00:00:00'],
+            [201, 9200, Action::RETURN, 200, 5, '2014-11-12 01:00:00'],
+        ]);
+        $previews = [];
+        foreach (['+00:00', '+05:00', '-05:00'] as $timezone) {
+            $this->db->query("SET time_zone = '" . $timezone . "'");
+            $previews[] = $this->runMigration(['--dry-run' => true]);
+        }
+        self::assertStringContainsString('"time":"2014-11-11 23:00:00"', $previews[0]);
+        self::assertStringContainsString('Normalize legacy return 101:', $previews[0]);
+        self::assertStringNotContainsString('Normalize legacy return 201:', $previews[0]);
+        self::assertSame($previews[0], $previews[1]);
+        self::assertSame($previews[0], $previews[2]);
+    }
+
+    public function testDeletedRowsArePrintedAtEveryVerbosity(): void
+    {
+        $this->insertHistory([[90, 0, Action::RETURN, null, 4]]);
+        $json = json_encode($this->history()[0], JSON_THROW_ON_ERROR);
+        $runs = [
+            [['--dry-run' => true], OutputInterface::VERBOSITY_NORMAL],
+            [['--dry-run' => true], OutputInterface::VERBOSITY_QUIET],
+            [[], OutputInterface::VERBOSITY_QUIET],
+        ];
+        foreach ($runs as [$options, $verbosity]) {
+            $this->tester->execute($options, ['verbosity' => $verbosity]);
+            self::assertStringContainsString($json, $this->tester->getDisplay());
+        }
+        self::assertSame([], $this->history());
+    }
+
+    public function testCurrentRentalIsStillFoundAfterRepair(): void
+    {
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [110, 9100, Action::FORCE_RENT, null, 5],
+            [200, 9200, Action::RENT, null, 4, '2000-01-01 12:00:00', '1234', 7],
+            [210, 9200, Action::RENT, null, 4, '2000-01-02 12:00:00', '1234', 7],
+            [300, 9300, Action::RENT, null, 4],
+            [301, 9300, Action::RENT, null, 4],
+        ]);
+        $this->runMigration([]);
+        $repository = self::getContainer()->get(HistoryRepository::class);
+        self::assertSame(110, $repository->findCurrentRentId(9100, 5));
+        self::assertSame(210, $repository->findCurrentRentId(9200, 4));
+        self::assertSame(301, $repository->findCurrentRentId(9300, 4));
+    }
+
+    /**
+     * Previews, applies and repeats the repair, and checks that only the given rows go and come.
+     *
+     * @param list<int> $deletedIds
+     * @param list<array<string, int|string>> $inserted
+     */
+    private function assertRepair(array $deletedIds, array $inserted, array $options = []): string
+    {
+        $before = $this->history();
+        $preview = $this->runMigration($options + ['--dry-run' => true]);
+        self::assertSame($before, $this->history());
+        $display = $this->runMigration($options);
+        self::assertSame($this->events($preview), $this->events($display));
+        self::assertSame($this->counts($preview), $this->counts($display));
+
+        $after = array_column($this->history(), null, 'id');
+        $ids = array_column($before, 'id');
+        self::assertSame($deletedIds, array_values(array_diff($ids, array_keys($after))));
+        $added = array_values(array_diff_key($after, array_flip($ids)));
+        self::assertEquals($inserted, array_map(
+            static fn (array $row): array => array_diff_key($row, ['id' => true]),
+            $added,
+        ));
+
+        $rows = array_column($before, null, 'id');
+        foreach ($deletedIds as $id) {
+            $json = json_encode($rows[$id], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            self::assertStringContainsString($json, $preview);
+            self::assertStringContainsString($json, $display);
+        }
+
+        $final = $this->history();
+        $repeated = $this->runMigration($options);
+        self::assertSame($final, $this->history());
+        self::assertSame([], preg_grep('/^(Skip|Ignore) /', $this->events($repeated), PREG_GREP_INVERT));
+
+        return $display;
+    }
+
+    private function runMigration(array $options): string
+    {
+        $this->tester->execute($options, ['verbosity' => OutputInterface::VERBOSITY_VERBOSE]);
+        $this->tester->assertCommandIsSuccessful();
+
+        return $this->tester->getDisplay();
+    }
+
+    /** @return list<string> */
+    private function events(string $display): array
+    {
+        return array_values(preg_grep('/ history |^(Pair|Clear|Reassign|Normalize|Insert) /', explode("\n", $display)));
+    }
+
+    /** @return list<int> */
+    private function counts(string $display): array
+    {
+        preg_match_all('/^  \S.*?\s{2,}(\d+)\s*$/m', $display, $matches);
+
+        return array_map(intval(...), $matches[1]);
+    }
+
+    private function counter(string $label, string $display): int
+    {
+        self::assertSame(1, preg_match('/^  ' . preg_quote($label, '/') . '\s+(\d+)/m', $display, $match), $label);
+
+        return (int)$match[1];
     }
 
     public function testPreviewApplyAndRepeatChangeOnlyUnambiguousPairs(): void
@@ -335,8 +552,8 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             [203, 9200, Action::RETURN, null, 5],
             [210, 9210, Action::FORCE_RETURN, null, 5],
             [220, 9220, Action::RENT, null, 4],
-            [221, 9220, Action::RENT, null, 4],
-            [222, 9220, Action::RETURN, null, 4],
+            [221, 9220, Action::RENT, null, 4, '2000-01-01 12:00:03'],
+            [222, 9220, Action::RETURN, null, 4, '2000-01-01 12:00:03'],
             [230, 9230, Action::RENT, null, 4],
             [231, 9230, Action::CHANGE_CODE, null, 5],
             [232, 9230, Action::RETURN, null, 4],
@@ -407,9 +624,9 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             [102, 0, Action::CREDIT, 0, 0],
             [103, 9100, Action::RETURN, null, 4],
             [110, 9200, Action::RENT, null, 4],
-            [111, 9200, Action::CREDIT, null, 4],
+            [111, 9200, Action::CREDIT, 99999, 4],
             [112, 9200, Action::RETURN, null, 4],
-            [120, 9300, Action::CREDIT, null, 0],
+            [120, 9300, Action::CREDIT, 99999, 0],
             [130, 9400, Action::REVERT, null, 4],
             [131, 9400, Action::RENT, null, 0],
             [132, 9400, Action::RETURN, null, 0],
@@ -619,8 +836,11 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         self::assertSame($expected, $this->history());
         $expectedOutput = strtr($preview, [
             'Previewing rental history; no changes will be written.' => 'Migrating rental history.',
-            'Reviewed rows to delete' => 'Reviewed rows deleted',
-            'Historical completions to insert' => 'Historical completions inserted',
+            'Forced returns to insert' => 'Forced returns inserted',
+            'Returns to insert' => 'Returns inserted',
+            'Repeated rents to delete' => 'Repeated rents deleted',
+            'Failed QR returns to delete' => 'Failed QR returns deleted',
+            'Unknown actions to delete' => 'Unknown actions deleted',
             'Legacy return actions to normalize' => 'Legacy return actions normalized',
             'Cancellations to link' => 'Cancellations linked',
             'Technical links to clear' => 'Technical links cleared',
@@ -879,7 +1099,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
     public function testSupersededStartLosesOnlyItsProvenBackwardLink(): void
     {
         $this->insertHistory([
-            [90, 9100, Action::RETURN, null, 4, '1999-12-31 12:00:00'],
+            [90, 9100, Action::RETURN, null, 4, '1999-12-31 12:00:00', ''],
             [100, 9100, Action::RENT, 90, 4],
             [101, 9100, Action::FORCE_RENT, null, 5],
             [102, 9100, Action::RETURN, 101, 5],
@@ -888,7 +1108,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         $expected[1]['pairActionId'] = null;
         $this->tester->execute([]);
         self::assertSame($expected, $this->history());
-        self::assertStringContainsString('superseded_start: 1', $this->tester->getDisplay());
+        self::assertStringContainsString('unknown_stand: 1', $this->tester->getDisplay());
     }
 
     public function testExplicitPairWithReversedIdsIsNotReportedAsAnUnclosedRental(): void
@@ -1109,7 +1329,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         $this->insertHistory([
             [90, self::REVERSED_PAIR_BIKE, Action::RETURN, null, 4],
             [100, self::REVERSED_PAIR_BIKE, Action::RENT, 90, 4],
-            [101, self::REVERSED_PAIR_BIKE, Action::RETURN, 100, 4],
+            [101, self::REVERSED_PAIR_BIKE, Action::RETURN, 100, 4, '2000-01-01 12:00:00', ''],
             [102, self::REVERSED_PAIR_BIKE, Action::RENT, 101, 4],
             [103, self::REVERSED_PAIR_BIKE, Action::FORCE_RENT, 101, 5],
             [104, self::REVERSED_PAIR_BIKE, Action::FORCE_RETURN, 103, 4],
@@ -1348,7 +1568,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             [100, 9100, Action::RENT, null, 4],
             [101, 9100, Action::RETURN, 100, 4],
             [102, 9100, Action::RENT, null, 4],
-            [103, 9100, Action::RENT, 101, 4],
+            [103, 9100, Action::RENT, 101, 4, '2000-01-01 12:00:03'],
         ]];
         yield 'duplicate closure on another bike' => [[
             [100, 9100, Action::RENT, null, 4],
@@ -1399,14 +1619,14 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         yield 'invalid bike' => [['--bike' => 'no']];
     }
 
-    /** @param list<array{int, int, Action, ?int, int, 5?: string, 6?: string}> $rows */
+    /** @param list<array{int, int, Action, ?int, int, 5?: string, 6?: string, 7?: int}> $rows */
     private function insertHistory(array $rows): void
     {
         foreach ($rows as $row) {
             [$id, $bikeNumber, $action, $pairActionId, $userId] = $row;
             $this->db->query(
-                'INSERT INTO history (id, bikeNum, action, pairActionId, userId, time, parameter)
-                 VALUES (:id, :bikeNum, :action, :pairActionId, :userId, :time, :parameter)',
+                'INSERT INTO history (id, bikeNum, action, pairActionId, userId, time, parameter, standId)
+                 VALUES (:id, :bikeNum, :action, :pairActionId, :userId, :time, :parameter, :standId)',
                 [
                     'id' => $id,
                     'bikeNum' => $bikeNumber,
@@ -1415,6 +1635,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
                     'userId' => $userId,
                     'time' => $row[5] ?? '2000-01-01 12:00:00',
                     'parameter' => $row[6] ?? '1234',
+                    'standId' => $row[7] ?? null,
                 ],
             );
         }
