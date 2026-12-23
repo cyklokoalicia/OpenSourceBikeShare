@@ -294,6 +294,7 @@ class ResetPasswordTest extends BikeSharingWebTestCase
         );
 
         $this->assertResponseStatusCodeSame(422);
+        $this->assertSelectorTextContains('form', 'The CSRF token is invalid.');
         $this->assertSame([], $this->sentMails());
         $this->assertSame(0, $this->countResetTokens());
     }
