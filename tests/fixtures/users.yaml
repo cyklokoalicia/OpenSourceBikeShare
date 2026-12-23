@@ -70,3 +70,9 @@ stdClass:
     privileges: 7
     number: 421951888888
     userLimit: 7
+
+  userForPasswordResetTest (extends defaultUser):
+    userId: 13
+    privileges: 0
+    number: 421951999999
+    password: '<(password_hash("password", PASSWORD_BCRYPT, ["cost" => 13]))>'
