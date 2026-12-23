@@ -106,32 +106,39 @@ Initial returns, parked returns, unpaired REVERTs and empty service actions have
 Existing unique RENT/RETURN pairs from 2014, before November 12, are normalized to FORCERETURN
 when the return actor differs from the renter. Only the return's action changes for this rule;
 its user, time and pairActionId remain intact. Normalizations have a separate summary counter.
-Without a reviewed repair file, other rules change only `pairActionId` and do not synthesize missing events.
-Uncertain links remain unchanged.
+Without `--repair` other rules change only `pairActionId`, and no event is inserted or deleted.
+Uncertain links remain unchanged. Returns that were inserted later than newer rentals are recognized by their pairs.
 The command can be rerun after interruption; it does not change bike state, charges or notifications.
 
+### Repairing gaps
 
-For reviewed insertions and deletions, keep the JSON repair file as the recovery archive and run:
+`--repair` also inserts missing returns and deletes invalid rows. Back up the `history` table first,
+then look at the preview and decide whether these rules suit your data:
+
 ```bash
-php bin/console app:migrate_rental_history --repairs=/path/to/repairs.json --dry-run -v
-php bin/console app:migrate_rental_history --repairs=/path/to/repairs.json
+docker compose exec web php bin/console app:migrate_rental_history --repair --dry-run -v
+docker compose exec web php bin/console app:migrate_rental_history --repair
 ```
-The version-1 file contains `delete` entries (`reason`, complete original `event`, and `keep` for
-`duplicate_start`) and `insert` entries (complete original `start` and `next`, plus the closing
-`event` without an ID). `insert` entries may also carry the review notes `reason`,
-`station_source`, `time_is_inferred` and `received_id`, which are not read. Supported deletion reasons are `duplicate_start`, `failed_qr_return`,
-and `unknown_action`. A top-level `description` text is allowed. Times are UTC.
 
-The whole file is validated first, before any database access: an unknown key, a missing field
-or an invalid ID stops the command and names the entry. Originals are then checked before any
-writes. A well-formed entry whose row is already gone, or whose completion already exists, is
-skipped, so reruns are safe; the output counts these separately as "already applied", in preview
-and apply alike. A mistyped ID of a deletion looks the same, so check these counters: on a first
-run both should be 0.
+It can be combined with `--bike`; rows without a bike are then left alone. The rules are:
 
-The batch must have been reviewed against a database on which `app:migrate_rental_history` had
-already been run.
+1. A rental was never closed and an admin force-rented the bike: a `FORCERETURN` is inserted with the
+   admin and the time of the forced rent, at the stand where the unclosed rental started.
+2. The same user rented the same bike twice within 2 seconds: the first `RENT` is deleted. The last one
+   stays with its lock code and its return.
+3. A rental was never closed and the next event is an ordinary `RENT`: a `RETURN` by the first renter is
+   inserted, at the time and the stand where the next rental started.
+4. A `RETURN` of bike 0, left by failed QR returns of old versions, is deleted.
+5. A row of a bike with an empty action is deleted. Rows with an empty action and bike 0 stay.
 
-The retained duplicate keeps its latest code and existing closing links.
-Historical completions are recognized by their pairs even when inserted after newer rentals.
-Inferred completion times and origin stands are reconstruction conventions, not recovered physical returns.
+Inserted times and stands are conventions, not recorded facts: nobody knows when and where the bike
+was really returned. The stand of a start is its recorded `standId`, otherwise the stand of the bike's
+previous return, also through several forced rents in a row. When an ordinary `RENT` follows an unclosed
+rental and has no recorded stand, its stand is unknown.
+
+Nothing is inserted when the stand or a user is unknown or the time goes backwards; with `-v` such starts
+are listed as `unknown_stand`, `unknown_holder` or `time_goes_backwards`. A rental without a next rental
+stays open. Rows of rules 4 and 5 that are linked to other events are not deleted.
+
+Every deleted row is printed completely as JSON, times in UTC. Save the output: with it a row can be restored.
+The summary has one counter per rule. A second run finds nothing to repair.
