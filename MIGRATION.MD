@@ -118,8 +118,20 @@ php bin/console app:migrate_rental_history --repairs=/path/to/repairs.json
 ```
 The version-1 file contains `delete` entries (`reason`, complete original `event`, and `keep` for
 `duplicate_start`) and `insert` entries (complete original `start` and `next`, plus the closing
-`event` without an ID). Supported deletion reasons are `duplicate_start`, `failed_qr_return`,
-and `unknown_action`. Times are UTC. Originals are checked before any writes; reruns skip
-already applied repairs. The retained duplicate keeps its latest code and existing closing links.
+`event` without an ID). `insert` entries may also carry the review notes `reason`,
+`station_source`, `time_is_inferred` and `received_id`, which are not read. Supported deletion reasons are `duplicate_start`, `failed_qr_return`,
+and `unknown_action`. A top-level `description` text is allowed. Times are UTC.
+
+The whole file is validated first, before any database access: an unknown key, a missing field
+or an invalid ID stops the command and names the entry. Originals are then checked before any
+writes. A well-formed entry whose row is already gone, or whose completion already exists, is
+skipped, so reruns are safe; the output counts these separately as "already applied", in preview
+and apply alike. A mistyped ID of a deletion looks the same, so check these counters: on a first
+run both should be 0.
+
+The batch must have been reviewed against a database on which `app:migrate_rental_history` had
+already been run.
+
+The retained duplicate keeps its latest code and existing closing links.
 Historical completions are recognized by their pairs even when inserted after newer rentals.
 Inferred completion times and origin stands are reconstruction conventions, not recovered physical returns.

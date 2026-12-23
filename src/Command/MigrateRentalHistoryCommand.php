@@ -18,6 +18,11 @@ class MigrateRentalHistoryCommand extends Command
 {
     // Separate forced actions were introduced in November 2014 (5d64acd).
     private const LEGACY_RETURN_BEFORE = '2014-11-12 00:00:00';
+    private const HISTORY_FIELDS = [
+        'id', 'userId', 'bikeNum', 'time', 'action', 'parameter', 'standId', 'pairActionId',
+    ];
+    // Notes left by the review on completions; the command does not read them.
+    private const COMPLETION_ANNOTATIONS = ['reason', 'station_source', 'time_is_inferred', 'received_id'];
 
     private array $reviewedDeletions = [];
     private array $historicalCompletions = [];
@@ -281,6 +286,8 @@ class MigrateRentalHistoryCommand extends Command
                 $apply ? 'Historical completions inserted' : 'Historical completions to insert',
                 count($repairs['insert']),
             ],
+            ['Reviewed deletions already applied', $repairs['deleteApplied']],
+            ['Reviewed completions already applied', $repairs['insertApplied']],
             ['Recognized historical completions', count($this->historicalCompletions)],
             [
                 $apply ? 'Legacy return actions normalized' : 'Legacy return actions to normalize',
@@ -310,7 +317,7 @@ class MigrateRentalHistoryCommand extends Command
 
     private function prepareReviewedRepairs(?string $path, ?int $bikeNumber): array
     {
-        $result = ['delete' => [], 'insert' => []];
+        $result = ['delete' => [], 'insert' => [], 'deleteApplied' => 0, 'insertApplied' => 0];
         if ($path === null) {
             return $result;
         }
@@ -321,6 +328,7 @@ class MigrateRentalHistoryCommand extends Command
         if (!is_array($plan) || ($plan['version'] ?? null) !== 1) {
             throw new \RuntimeException('Unsupported reviewed repairs format.');
         }
+        $this->assertPlanShape($plan);
         // Reviewed snapshots use UTC even when the server's default timezone differs.
         $this->db->query("SET time_zone = '+00:00'");
         $seen = [];
@@ -335,6 +343,7 @@ class MigrateRentalHistoryCommand extends Command
             }
             $seen[$id] = true;
             if ($this->readHistoryRow($id) === null) {
+                ++$result['deleteApplied'];
                 continue;
             }
             $this->assertReviewedRow($row);
@@ -374,23 +383,6 @@ class MigrateRentalHistoryCommand extends Command
             if ($bikeNumber !== null && (int)$row['bikeNum'] !== $bikeNumber) {
                 continue;
             }
-            $fields = array_keys($row);
-            sort($fields);
-            if ($fields !== ['action', 'bikeNum', 'pairActionId', 'parameter', 'standId', 'time', 'userId']) {
-                throw new \RuntimeException('A reviewed completion must contain every field except its generated ID.');
-            }
-            $time = \DateTimeImmutable::createFromFormat(
-                '!Y-m-d H:i:s',
-                (string)$row['time'],
-                new \DateTimeZone('UTC'),
-            );
-            if (
-                $time === false || $time->format('Y-m-d H:i:s') !== $row['time']
-                || !is_int($row['userId']) || !is_int($row['bikeNum']) || !is_int($row['pairActionId'])
-                || !is_int($row['standId']) || !is_string($row['parameter'])
-            ) {
-                throw new \RuntimeException('Invalid reviewed completion field types or timestamp.');
-            }
             $deletedIds = array_column($result['delete'], 'id');
             if (in_array($start['id'], $deletedIds, true) || in_array($next['id'], $deletedIds, true)) {
                 throw new \RuntimeException('A completion cannot depend on a row scheduled for deletion.');
@@ -425,12 +417,97 @@ class MigrateRentalHistoryCommand extends Command
                 if (count($existing) !== 1 || !$this->sameHistoryFields($row, $existing[0])) {
                     throw new \RuntimeException(sprintf('History %d already has a different completion.', $startId));
                 }
+                ++$result['insertApplied'];
                 continue;
             }
             $result['insert'][] = $repair;
         }
 
         return $result;
+    }
+
+    /** Checks the whole file, including entries already applied or excluded by --bike, without the database. */
+    private function assertPlanShape(array $plan): void
+    {
+        foreach (array_keys($plan) as $key) {
+            if (!in_array($key, ['version', 'description', 'delete', 'insert'], true)) {
+                throw new \RuntimeException(sprintf('Unknown reviewed repairs key "%s".', $key));
+            }
+        }
+        if (array_key_exists('description', $plan) && !is_string($plan['description'])) {
+            throw new \RuntimeException('Reviewed repairs "description" must be a string.');
+        }
+        foreach (['delete', 'insert'] as $list) {
+            if (array_key_exists($list, $plan) && (!is_array($plan[$list]) || !array_is_list($plan[$list]))) {
+                throw new \RuntimeException(sprintf('Reviewed repairs "%s" must be a list.', $list));
+            }
+        }
+        foreach ($plan['delete'] ?? [] as $index => $repair) {
+            $name = sprintf('delete[%d]', $index);
+            $reason = $repair['reason'] ?? null;
+            $fields = $reason === 'duplicate_start' ? ['reason', 'event', 'keep'] : ['reason', 'event'];
+            $this->assertFields($repair, $fields, $name);
+            if (!in_array($reason, ['duplicate_start', 'failed_qr_return', 'unknown_action'], true)) {
+                throw new \RuntimeException(sprintf('%s has an unsupported reason.', $name));
+            }
+            $this->assertOriginalShape($repair['event'], $name . '.event');
+            if ($reason === 'duplicate_start') {
+                $this->assertOriginalShape($repair['keep'], $name . '.keep');
+            }
+        }
+        foreach ($plan['insert'] ?? [] as $index => $repair) {
+            $name = sprintf('insert[%d]', $index);
+            $this->assertFields($repair, ['start', 'next', 'event'], $name, self::COMPLETION_ANNOTATIONS);
+            $this->assertOriginalShape($repair['start'], $name . '.start');
+            $this->assertOriginalShape($repair['next'], $name . '.next');
+            $this->assertCompletionShape($repair['event'], $name . '.event');
+        }
+    }
+
+    private function assertFields(mixed $value, array $fields, string $name, array $optional = []): void
+    {
+        $actual = is_array($value) ? array_keys($value) : [];
+        if (array_diff($fields, $actual) !== [] || array_diff($actual, $fields, $optional) !== []) {
+            throw new \RuntimeException(sprintf('%s must contain exactly: %s.', $name, implode(', ', $fields)));
+        }
+    }
+
+    private function assertOriginalShape(mixed $row, string $name): void
+    {
+        $this->assertFields($row, self::HISTORY_FIELDS, $name);
+        foreach ($row as $field => $value) {
+            $valid = match ($field) {
+                'id' => is_int($value) && $value > 0,
+                'userId', 'bikeNum' => is_int($value) && $value >= 0,
+                'standId', 'pairActionId' => $value === null || (is_int($value) && $value >= 0),
+                default => is_string($value),
+            };
+            if (!$valid) {
+                throw new \RuntimeException(sprintf('%s has an invalid %s.', $name, $field));
+            }
+        }
+    }
+
+    private function assertCompletionShape(mixed $row, string $name): void
+    {
+        $this->assertFields($row, array_values(array_diff(self::HISTORY_FIELDS, ['id'])), $name);
+        foreach ($row as $field => $value) {
+            $valid = match ($field) {
+                'userId', 'bikeNum', 'standId', 'pairActionId' => is_int($value) && $value > 0,
+                'time' => is_string($value) && $this->isHistoryTime($value),
+                default => is_string($value),
+            };
+            if (!$valid) {
+                throw new \RuntimeException(sprintf('%s has an invalid %s.', $name, $field));
+            }
+        }
+    }
+
+    private function isHistoryTime(string $value): bool
+    {
+        $time = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $value, new \DateTimeZone('UTC'));
+
+        return $time !== false && $time->format('Y-m-d H:i:s') === $value;
     }
 
     private function readHistoryRow(int $id): ?array
@@ -451,11 +528,6 @@ class MigrateRentalHistoryCommand extends Command
 
     private function assertReviewedRow(array $row): void
     {
-        $fields = array_keys($row);
-        sort($fields);
-        if ($fields !== ['action', 'bikeNum', 'id', 'pairActionId', 'parameter', 'standId', 'time', 'userId']) {
-            throw new \RuntimeException('A reviewed original must contain every history field.');
-        }
         $actual = $this->readHistoryRow((int)$row['id']);
         if ($actual === null || !$this->sameHistoryFields($row, $actual)) {
             throw new \RuntimeException(sprintf('History %d differs from the reviewed original.', $row['id']));

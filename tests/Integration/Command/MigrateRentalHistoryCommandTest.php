@@ -77,6 +77,32 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         }
     }
 
+    public function testRerunReportsReviewedRepairsAsAlreadyApplied(): void
+    {
+        $file = $this->writeRepairs($this->reviewedPlan());
+        $this->tester->execute(['--repairs' => $file]);
+        $this->tester->assertCommandIsSuccessful();
+        self::assertMatchesRegularExpression('/Reviewed rows deleted\s+3/', $this->tester->getDisplay());
+        self::assertMatchesRegularExpression('/Historical completions inserted\s+1/', $this->tester->getDisplay());
+        self::assertMatchesRegularExpression('/Reviewed deletions already applied\s+0/', $this->tester->getDisplay());
+        self::assertMatchesRegularExpression('/Reviewed completions already applied\s+0/', $this->tester->getDisplay());
+        $after = $this->history();
+        $runs = [
+            [['--repairs' => $file, '--dry-run' => true], 'to delete', 'to insert'],
+            [['--repairs' => $file], 'deleted', 'inserted'],
+        ];
+        foreach ($runs as [$options, $deleted, $inserted]) {
+            $this->tester->execute($options);
+            $this->tester->assertCommandIsSuccessful();
+            $display = $this->tester->getDisplay();
+            self::assertSame($after, $this->history());
+            self::assertMatchesRegularExpression('/Reviewed rows ' . $deleted . '\s+0/', $display);
+            self::assertMatchesRegularExpression('/Historical completions ' . $inserted . '\s+0/', $display);
+            self::assertMatchesRegularExpression('/Reviewed deletions already applied\s+3/', $display);
+            self::assertMatchesRegularExpression('/Reviewed completions already applied\s+1/', $display);
+        }
+    }
+
     public function testReviewedRepairsRespectBikeFilterIncludingDeletions(): void
     {
         $plan = $this->reviewedPlan();
@@ -90,7 +116,7 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
     }
 
     #[DataProvider('invalidReviewedRepairs')]
-    public function testReviewedRepairsPreflightRejectsChangesBeforeAnyWrites(string $problem): void
+    public function testReviewedRepairsPreflightRejectsChangesBeforeAnyWrites(string $problem, string $message): void
     {
         $plan = $this->reviewedPlan();
         switch ($problem) {
@@ -127,27 +153,111 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
             case 'missing origin station':
                 $plan['insert'][0]['event']['standId'] = null;
                 break;
+            case 'unknown top-level key':
+                $plan['deletes'] = $plan['delete'];
+                unset($plan['delete']);
+                break;
+            case 'delete is not a list':
+                $plan['delete'] = ['first' => $plan['delete'][0]];
+                break;
+            case 'delete without event':
+                unset($plan['delete'][2]['event']);
+                break;
+            case 'delete with ID 0':
+                $plan['delete'][2]['event']['id'] = 0;
+                break;
+            case 'insert with a missing field':
+                unset($plan['insert'][0]['next']);
+                break;
+            case 'insert with an unknown key':
+                $plan['insert'][0]['statr'] = $plan['insert'][0]['start'];
+                break;
         }
         $before = $this->history();
+        $error = null;
         try {
             $this->tester->execute(['--repairs' => $this->writeRepairs($plan)]);
-            self::fail('Expected the reviewed repair to be rejected.');
-        } catch (\RuntimeException) {
-            self::assertSame($before, $this->history());
+        } catch (\RuntimeException $exception) {
+            $error = $exception;
         }
+        self::assertNotNull($error, 'Expected the reviewed repair to be rejected.');
+        // PDOException extends RuntimeException; an SQL error is not a rejection.
+        self::assertSame(\RuntimeException::class, $error::class, $error->getMessage());
+        self::assertSame($message, $error->getMessage());
+        self::assertSame($before, $this->history());
     }
 
     public static function invalidReviewedRepairs(): iterable
     {
-        foreach (
-            [
-            'stale station', 'missing original field', 'referenced deletion', 'existing different completion',
-            'different bike', 'different holder', 'completion after next start', 'nonadjacent next start',
-            'known action deletion', 'missing origin station', 'invalid timestamp',
-            ] as $problem
-        ) {
-            yield $problem => [$problem];
-        }
+        yield 'stale station' => [
+            'stale station',
+            'History 100 differs from the reviewed original.',
+        ];
+        yield 'missing original field' => [
+            'missing original field',
+            'delete[0].event must contain exactly: '
+                . 'id, userId, bikeNum, time, action, parameter, standId, pairActionId.',
+        ];
+        yield 'referenced deletion' => [
+            'referenced deletion',
+            'History 300 is referenced; cannot delete it.',
+        ];
+        yield 'existing different completion' => [
+            'existing different completion',
+            'History 100 already has a different completion.',
+        ];
+        yield 'different bike' => [
+            'different bike',
+            'Invalid reviewed completion for history 100.',
+        ];
+        yield 'different holder' => [
+            'different holder',
+            'Invalid reviewed completion for history 100.',
+        ];
+        yield 'completion after next start' => [
+            'completion after next start',
+            'Invalid reviewed completion for history 100.',
+        ];
+        yield 'nonadjacent next start' => [
+            'nonadjacent next start',
+            'Invalid reviewed completion for history 100.',
+        ];
+        yield 'known action deletion' => [
+            'known action deletion',
+            'The reviewed unknown action is no longer empty.',
+        ];
+        yield 'missing origin station' => [
+            'missing origin station',
+            'insert[0].event has an invalid standId.',
+        ];
+        yield 'invalid timestamp' => [
+            'invalid timestamp',
+            'insert[0].event has an invalid time.',
+        ];
+        yield 'unknown top-level key' => [
+            'unknown top-level key',
+            'Unknown reviewed repairs key "deletes".',
+        ];
+        yield 'delete is not a list' => [
+            'delete is not a list',
+            'Reviewed repairs "delete" must be a list.',
+        ];
+        yield 'delete without event' => [
+            'delete without event',
+            'delete[2] must contain exactly: reason, event.',
+        ];
+        yield 'delete with ID 0' => [
+            'delete with ID 0',
+            'delete[2].event has an invalid id.',
+        ];
+        yield 'insert with a missing field' => [
+            'insert with a missing field',
+            'insert[0] must contain exactly: start, next, event.',
+        ];
+        yield 'insert with an unknown key' => [
+            'insert with an unknown key',
+            'insert[0] must contain exactly: start, next, event.',
+        ];
     }
 
     private function reviewedPlan(): array
@@ -167,12 +277,16 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
 
         return [
             'version' => 1,
+            'description' => 'Reviewed repairs',
             'delete' => [
                 ['reason' => 'duplicate_start', 'event' => $rows[200], 'keep' => $rows[201]],
                 ['reason' => 'failed_qr_return', 'event' => $rows[300]],
                 ['reason' => 'unknown_action', 'event' => $rows[301]],
             ],
             'insert' => [[
+                // Review annotations; the command does not read them.
+                'reason' => 'Reviewed', 'station_source' => ['history' => 100],
+                'time_is_inferred' => true, 'received_id' => 1,
                 'start' => $rows[100], 'next' => $rows[110],
                 'event' => [
                     'userId' => 5, 'bikeNum' => 9100, 'time' => '2000-01-02 12:00:00',
