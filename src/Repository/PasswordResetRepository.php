@@ -9,6 +9,7 @@ use Symfony\Component\Clock\ClockInterface;
 
 /**
  * Pending password resets: at most one per user, stored as a SHA-256 hash of the token mailed to them.
+ * Expired ones stay only until the next request of any user.
  */
 class PasswordResetRepository
 {
@@ -23,6 +24,8 @@ class PasswordResetRepository
      */
     public function save(int $userId, string $plainToken, int $lifetimeMinutes): void
     {
+        $this->db->query('DELETE FROM passwordReset WHERE expiresAt <= :now', ['now' => $this->now()]);
+
         $this->db->query(
             'INSERT INTO passwordReset (userId, tokenHash, expiresAt) VALUES (:userId, :tokenHash, :expiresAt)
              ON DUPLICATE KEY UPDATE tokenHash = VALUES(tokenHash), expiresAt = VALUES(expiresAt)',
