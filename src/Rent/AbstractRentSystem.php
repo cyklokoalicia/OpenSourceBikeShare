@@ -238,6 +238,7 @@ abstract class AbstractRentSystem implements RentSystemInterface
         if ($lastReturn && $code) {
             $standId = $lastReturn['standId'];
             $stand = $lastReturn['standName'];
+            $cancelledRentId = $this->historyRepository->findCurrentRentId($bikeId, $previousOwnerId);
 
             $this->bikeRepository->revertToStand($bikeId, $standId, $code);
 
@@ -246,6 +247,7 @@ abstract class AbstractRentSystem implements RentSystemInterface
                 $bikeId,
                 Action::REVERT,
                 sprintf('%s|%s', $standId, $code),
+                $cancelledRentId,
             );
             $this->historyRepository->addItem(
                 $userId,

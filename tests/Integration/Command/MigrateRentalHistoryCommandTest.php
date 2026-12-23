@@ -1080,6 +1080,22 @@ class MigrateRentalHistoryCommandTest extends BikeSharingKernelTestCase
         self::assertMatchesRegularExpression('/Already linked cancellations\s+1/', $this->tester->getDisplay());
     }
 
+    public function testARevertLinkedAtRuntimeStaysAsItIs(): void
+    {
+        $time = '2000-01-01 12:00:00';
+        $this->insertHistory([
+            [100, 9100, Action::RENT, null, 4, '2000-01-01 11:00:00'],
+            [101, 9100, Action::REVERT, 100, 5, $time, '23|0456'],
+            [102, 9100, Action::RENT, null, 5, $time, '0456'],
+            [103, 9100, Action::RETURN, null, 5, $time, '23'],
+        ]);
+        $before = $this->history();
+        $this->tester->execute([]);
+        $this->tester->assertCommandIsSuccessful();
+        self::assertSame($before, $this->history());
+        self::assertMatchesRegularExpression('/Already linked cancellations\s+1/', $this->tester->getDisplay());
+    }
+
     public function testSupersededStartLosesOnlyItsProvenBackwardLink(): void
     {
         $this->insertHistory([

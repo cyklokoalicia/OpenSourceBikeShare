@@ -104,6 +104,9 @@ it logs "Error creating SMS connector" and silently drops every outgoing SMS.
 `app:migrate_rental_history` links returns to their rentals, inserts missing returns and deletes invalid
 rows, across the full history. Deploy the 2.0 code first and run the command on it, not before the deploy.
 
+Reverts are linked to the rental they cancel when they are written. Run the command once after this upgrade
+to link older ones.
+
 Before the first run:
 
 - back up the `history` table;
