@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use BikeShare\App\Security\ApiAccessDeniedHandler;
 use BikeShare\App\Security\ApiV1Authenticator;
+use BikeShare\App\Security\LoginRateLimiter;
 use BikeShare\App\Security\WebAccessDeniedHandler;
 use BikeShare\App\Security\TokenProvider;
 use BikeShare\App\Security\UserConfirmedEmailChecker;
@@ -61,7 +62,7 @@ return function (SecurityConfig $security) {
         ->checkPath('login');
     $mainFirewall
         ->loginThrottling()
-        ->limiter(\BikeShare\App\Security\LoginRateLimiter::class);
+        ->limiter(LoginRateLimiter::class);
     $mainFirewall
         ->logout()
         ->path('logout')

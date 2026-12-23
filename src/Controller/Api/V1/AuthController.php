@@ -123,8 +123,9 @@ class AuthController extends AbstractController
             return $this->json(['detail' => 'number and password are required'], Response::HTTP_BAD_REQUEST);
         }
 
-        // The limiter of the web form, run as LoginThrottlingListener runs it there, with one difference: a refused
-        // attempt on the web form still uses up the address limit, a refused one here takes nothing.
+        // The limiter of the web form, run as LoginThrottlingListener runs it there, with two differences:
+        // - a refused attempt on the web form still uses up the address limit, a refused one here takes nothing;
+        // - a right password with an unconfirmed e-mail is a failure on the web form, here it resets the number limit.
         $request->attributes->set(SecurityRequestAttributes::LAST_USERNAME, $number);
         $limit = $this->loginRateLimiter->peek($request);
         // peek() takes no token, so it stays accepted even when none are left.
