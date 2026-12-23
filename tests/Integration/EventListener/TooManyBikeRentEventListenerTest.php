@@ -10,6 +10,7 @@ use BikeShare\Repository\HistoryRepository;
 use BikeShare\Repository\UserRepository;
 use BikeShare\Test\Integration\BikeSharingKernelTestCase;
 use Symfony\Component\Clock\Test\ClockSensitiveTrait;
+use Symfony\Component\Translation\TranslatableMessage;
 
 class TooManyBikeRentEventListenerTest extends BikeSharingKernelTestCase
 {
@@ -42,15 +43,17 @@ class TooManyBikeRentEventListenerTest extends BikeSharingKernelTestCase
         $eventDispatcher->dispatch(new BikeRentEvent(self::BIKE_NUMBER, $user['userId'], false));
 
         $mailSender = self::getContainer()->get(MailSenderInterface::class);
-        $this->assertCount(1, $mailSender->getSentMessages(), 'Invalid number of sent email');
+        $adminMails = array_column(self::getContainer()->get(UserRepository::class)->findAdmins(), 'mail');
+        $this->assertEqualsCanonicalizing($adminMails, array_column($mailSender->getSentMessages(), 'recipient'));
         $sentMessage = $mailSender->getSentMessages()[0];
-        $this->assertStringContainsString(
-            'Bike rental over limit in ' . $_ENV['WATCHES_NUMBER_TOO_MANY'] . ' hour',
-            $sentMessage['message'],
-            'Invalid message for admin email'
-        );
-        $this->assertStringContainsString(
-            self::USER_PHONE_NUMBER,
+        $this->assertEquals(new TranslatableMessage('notification.subject.too_many_rents'), $sentMessage['subject']);
+        $this->assertEquals(
+            new TranslatableMessage('admin.notification.too_many_rents', [
+                'hour' => $_ENV['WATCHES_NUMBER_TOO_MANY'],
+                'userName' => $user['userName'],
+                'phone' => self::USER_PHONE_NUMBER,
+                'count' => self::RENT_COUNT,
+            ]),
             $sentMessage['message'],
             'Invalid message for admin email'
         );

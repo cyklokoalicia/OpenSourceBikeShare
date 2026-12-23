@@ -9,6 +9,8 @@ use Monolog\Level;
 use Monolog\LogRecord;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+use Symfony\Component\BrowserKit\Cookie;
+use Symfony\Component\HttpFoundation\Request;
 
 abstract class BikeSharingWebTestCase extends WebTestCase
 {
@@ -17,7 +19,7 @@ abstract class BikeSharingWebTestCase extends WebTestCase
 
     protected KernelBrowser $client;
 
-    /** @var array<array{level:int, pattern:string|callable}> */
+    /** @var array<array{level:int, pattern:string|callable, context:array<string, mixed>}> */
     private array $expected = [];
 
     /** @var array<string, array{server: bool, env: bool, serverValue: string|null, envValue: string|null}> */
@@ -58,16 +60,52 @@ abstract class BikeSharingWebTestCase extends WebTestCase
     }
 
     /**
+     * A CSRF token valid for the client's next request, issued without a request of its own.
+     * Lets a test post a form in one request, keeping per-request state such as failFor().
+     * Joins the client's current session when it has one, so a logged-in client stays logged in.
+     */
+    protected function csrfToken(string $tokenId): string
+    {
+        $container = $this->client->getContainer();
+        $session = $container->get('session.factory')->createSession();
+        $cookieJar = $this->client->getCookieJar();
+        $sessionCookie = $cookieJar->get($session->getName());
+        if ($sessionCookie !== null) {
+            $session->setId($sessionCookie->getValue());
+        }
+        $request = Request::create('/', server: static::SERVER_OPTIONS);
+        $request->setSession($session);
+
+        $requestStack = $container->get('request_stack');
+        $requestStack->push($request);
+        try {
+            $token = $container->get('security.csrf.token_manager')->getToken($tokenId)->getValue();
+        } finally {
+            $requestStack->pop();
+        }
+        $session->save();
+        if ($sessionCookie === null) {
+            $cookieJar->set(new Cookie($session->getName(), $session->getId()));
+        }
+
+        return $token;
+    }
+
+    /**
      * Declare that the current test *should* write a log entry.
      * @param string|callable $pattern
      *
      * Examples:
      *  $this->expectLog(Logger::ERROR, '/DB timeout/');
      *  $this->expectLog(Logger::CRITICAL, fn(string $m) => str_contains($m,'payment failed'));
+     *  $this->expectLog(Logger::ERROR, '/Notification delivery failed/', ['type' => 'password-reset', 'userId' => 4]);
+     *
+     * @param array<string, mixed> $context the record's context must contain every given key with an equal value
+     *                                      (subset match, loose `==` so ints match numeric strings)
      */
-    protected function expectLog(int $level, $pattern): void
+    protected function expectLog(int $level, $pattern, array $context = []): void
     {
-        $this->expected[] = ['level' => $level, 'pattern' => $pattern];
+        $this->expected[] = ['level' => $level, 'pattern' => $pattern, 'context' => $context];
     }
 
     protected function decodeJsonResponse(): array
@@ -100,6 +138,12 @@ abstract class BikeSharingWebTestCase extends WebTestCase
                 return false;
             }
 
+            foreach ($expected['context'] ?? [] as $key => $value) {
+                if (!\array_key_exists($key, $record->context) || $record->context[$key] != $value) {
+                    return false;
+                }
+            }
+
             $message = $record->message;
 
             return \is_callable($expected['pattern'])
@@ -119,9 +163,10 @@ abstract class BikeSharingWebTestCase extends WebTestCase
             self::assertTrue(
                 $found,
                 sprintf(
-                    'Expected %s log matching %s but did not find it.',
+                    'Expected %s log matching %s%s but did not find it.',
                     Logger::getLevelName((int)$expected['level']),
-                    \is_callable($expected['pattern']) ? 'closure' : $expected['pattern']
+                    \is_callable($expected['pattern']) ? 'closure' : $expected['pattern'],
+                    $expected['context'] === [] ? '' : ' with context ' . \json_encode($expected['context'])
                 )
             );
         }

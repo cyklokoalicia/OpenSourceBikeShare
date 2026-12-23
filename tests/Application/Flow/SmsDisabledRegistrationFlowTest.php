@@ -8,7 +8,9 @@ use BikeShare\Mail\MailSenderInterface;
 use BikeShare\Repository\RegistrationRepository;
 use BikeShare\Repository\UserRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
+use BikeShare\Test\Assert\MailAssertions;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Translation\TranslatableMessage;
 
 class SmsDisabledRegistrationFlowTest extends BikeSharingWebTestCase
 {
@@ -44,9 +46,10 @@ class SmsDisabledRegistrationFlowTest extends BikeSharingWebTestCase
         $this->assertCount(1, $emailsAfterRegister, 'Expected only the registration confirmation link');
 
         // Extract confirmation link.
-        preg_match('/(\/user\/confirm\/email\/[a-z0-9]+)/', $emailsAfterRegister[0]['message'], $matches);
-        $confirmationLink = $matches[1] ?? null;
-        $this->assertNotNull($confirmationLink, 'Email confirmation link not found in registration email');
+        $confirmationLink = MailAssertions::assertConfirmationLink(
+            $emailsAfterRegister[0],
+            'success.registration.mail'
+        );
 
         // Confirm email.
         $this->client->request(Request::METHOD_GET, $confirmationLink);
@@ -57,7 +60,6 @@ class SmsDisabledRegistrationFlowTest extends BikeSharingWebTestCase
 
         // Email-confirm controller dispatches UserVerificationCompletedEvent;
         // listener with isSmsSystemEnabled=false notifies admins immediately, no phone step required.
-        $this->assertCount(1, $emailsAfterEmailConfirm, 'Expected admin notification email after email confirmation');
 
         $userRepository = static::getContainer()->get(UserRepository::class);
         $registrationRepository = static::getContainer()->get(RegistrationRepository::class);
@@ -70,9 +72,15 @@ class SmsDisabledRegistrationFlowTest extends BikeSharingWebTestCase
             'Registration row should be deleted after email confirmation'
         );
 
+        $adminMails = array_column(static::getContainer()->get(UserRepository::class)->findAdmins(), 'mail');
+        $this->assertEqualsCanonicalizing($adminMails, array_column($emailsAfterEmailConfirm, 'recipient'));
         $superAdmin = $userRepository->findItemByPhoneNumber(self::SUPER_ADMIN_PHONE_NUMBER);
-        $adminEmail = $emailsAfterEmailConfirm[0];
-        $this->assertSame($superAdmin['mail'], $adminEmail['recipient']);
-        $this->assertStringContainsString($userEmail, $adminEmail['message']);
+        $adminEmail = array_values(array_filter(
+            $emailsAfterEmailConfirm,
+            static fn (array $m): bool => $m['recipient'] === $superAdmin['mail']
+        ))[0];
+        $this->assertInstanceOf(TranslatableMessage::class, $adminEmail['message']);
+        $this->assertSame('admin.notification.new_verified_user', $adminEmail['message']->getMessage());
+        $this->assertSame($userEmail, $adminEmail['message']->getParameters()['email']);
     }
 }

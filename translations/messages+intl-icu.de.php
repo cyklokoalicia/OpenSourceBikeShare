@@ -58,6 +58,7 @@ return [
     'Email:' => 'E-Mail:',
     'Registration Date:' => 'Registrierungsdatum:',
     'Privileges:' => 'Privilegien:',
+    'Bike' => 'Fahrrad',
     'Bike limit:' => 'Fahrradlimit:',
     'City:' => 'Stadt:',
     'Select your city' => 'Wähle deine Stadt',
@@ -98,6 +99,12 @@ Durch Klicken auf den folgenden Link bestätigst du deine E-Mail: {emailConfirmU
     'Hello' => 'Hallo',
     'Your password has been reset successfully.' => 'Dein Passwort wurde erfolgreich zurückgesetzt.',
     'Your new password is:' => 'Dein neues Passwort lautet:',
+    'password.reset.mail' => 'Hallo {name},
+
+Dein Passwort wurde erfolgreich zurückgesetzt.
+
+Dein neues Passwort lautet:
+{password}',
     'Check your email.' => 'Überprüfe deine E-Mail.',
     'Registration' => 'Registrierung',
     'Email confirmation' => 'E-Mail-Bestätigung',
@@ -211,21 +218,32 @@ Durch Klicken auf den folgenden Link bestätigst du deine E-Mail: {emailConfirmU
     'bike.error.already_rented_short' => 'Fahrrad {bikeNumber} ist bereits ausgeliehen.',
     'bike.rent.admin.stack_watch' => 'Fahrrad {bikeNumber} außerhalb der Reihe von {userName} ausgeliehen. {stackTopBike} war oben auf dem Stapel am Ständer {standName}.',
     'bike.revert.notification.previous_owner' => 'Fahrrad {bikeNumber} wurde zurückgegeben. Du kannst jetzt ein neues Fahrrad ausleihen.',
-    'bike.note.admin.notification' => 'Notiz #{noteId}: F.{bikeNumber} ({bikeStatus}) von {userName}/{phone}:{userNote}',
+    'bike.note.admin.notification' => 'Notiz: F.{bikeNumber} ({bikeStatus}) von {userName}/{phone}:{userNote}',
     'bike.status.at_stand' => 'am {standName}',
-    'bike.status.in_use' => 'verwendet von {userName} +{phone}',
     'stand.error.unrecognized' => 'Standname {standName} wurde nicht erkannt. Stände sind mit GROSSBUCHSTABEN markiert.',
     'stand.error.not_found' => 'Stand {standName} existiert nicht.',
     'user.error.invalid_phone' => 'Ungültige Telefonnummer.',
     'user.error.invalid_email' => 'E-Mail-Adresse ist ungültig.',
     'user.error.phone_already_registered' => 'Benutzer mit dieser Telefonnummer ist bereits registriert.',
     'user.error.email_already_registered' => 'Benutzer mit dieser E-Mail ist bereits registriert.',
-    'admin.notification.subject' => '{appName} Benachrichtigung',
+    'notification.subject.bike_note_added' => 'Neue Notiz zum Fahrrad',
+    'notification.subject.stack_watch' => 'Fahrrad außerhalb der Reihe ausgeliehen',
+    'notification.subject.too_many_rents' => 'Ausleihlimit überschritten',
+    'notification.subject.sms_command_audit' => 'SMS-Befehl verarbeitet',
+    'notification.subject.new_verified_user' => 'Neuer verifizierter Benutzer',
+    'notification.subject.sms_problem' => 'Problem mit SMS',
+    'notification.subject.sms_reply_failed' => 'SMS-Antwort nicht zugestellt',
+    'notification.subject.duplicate_sms' => 'Doppelte SMS empfangen',
+    'notification.subject.long_rental_admin' => 'Lange Ausleihen',
+    'notification.subject.long_rental_user' => 'Bitte gib dein Fahrrad zurück',
+    'notification.subject.inactive_bikes' => 'Inaktive Fahrräder an Ständern',
+    'notification.subject.bike_reverted_owner' => 'Dein Fahrrad wurde zurückgegeben',
     'admin.notification.new_verified_user' => 'Ein neuer Benutzer hat gerade E-Mail und Telefon bestätigt. Bitte kontaktiere ihn für das Willkommens- / Onboarding-Gespräch.
 Name: {userName}
 E-Mail: {email}
 Telefon: {phone}',
     'admin.notification.sms_problem' => 'Problem mit SMS: {number}-{sms}',
+    'admin.notification.sms_reply_failed' => 'Befehl "{sms}" von {number} wurde verarbeitet, aber die Antwort wurde nicht zugestellt: {reply}',
     'admin.notification.sms_processed' => '{userName}: {message}',
     'admin.notification.duplicate_sms' => 'Problem mit SMS: {uuid}',
     'admin.notification.long_rental' => '{hour, plural, one {Fahrradausleihe überschreitet 1 Stunde} other {Fahrradausleihe überschreitet # Stunden}}
