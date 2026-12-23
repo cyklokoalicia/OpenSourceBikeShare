@@ -67,7 +67,8 @@ return static function (
         ->interval('1 hour');
 
     // Failed logins, shared by the web form and the API (see LoginRateLimiter): per phone number and IP against
-    // guessing one password, per IP against trying many numbers.
+    // guessing one password, per IP against trying many numbers. No lock on purpose: a burst of parallel requests
+    // can get a few extra tries. cache:clear resets both limits.
     $framework->rateLimiter()
         ->limiter('login_number')
         ->policy('fixed_window')

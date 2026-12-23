@@ -41,7 +41,17 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "429":
-          $ref: "#/components/responses/Problem"
+          description: Too many failed login attempts
+          headers:
+            Retry-After:
+              description: Seconds until another attempt is accepted
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /auth/refresh:
     post:
       summary: Rotate refresh token and return new tokens
