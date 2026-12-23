@@ -7,7 +7,10 @@ namespace BikeShare\Test\Application\Controller\Api\User;
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
 use BikeShare\Enum\Action;
+use BikeShare\Repository\StatsRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
+use Symfony\Bundle\FrameworkBundle\Console\Application;
+use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpFoundation\Request;
 
 class UserTripsTest extends BikeSharingWebTestCase
@@ -104,6 +107,44 @@ class UserTripsTest extends BikeSharingWebTestCase
 
         $this->assertSame($time->modify('+10 minutes')->format('Y-m-d H:i:s'), $trip['returnTime']);
         $this->assertSame('STAND2', $trip['standName']);
+    }
+
+    public function testTheAdminsOwnTripStaysWhenTheMigrationCompletesTheRidersRental(): void
+    {
+        $time = new \DateTimeImmutable('-1 day');
+        $handover = $time->format('Y-m-d H:i:s');
+        $riderId = $this->getUserId(self::USER_PHONE_NUMBER);
+        $holderId = $this->getUserId(self::HOLDER_PHONE_NUMBER);
+        $stats = self::getContainer()->get(StatsRepository::class);
+        $before = $stats->getUserStatsForYear($holderId, (int)$time->modify('+1 hour')->format('Y'));
+
+        // The rider never returned the bike: the admin force-rented it and returned it an hour later.
+        $riderRentId = $this->insertHistory($riderId, Action::RENT, '1234', $time->modify('-1 hour'));
+        $this->client->getContainer()->get(DbInterface::class)->query(
+            'UPDATE history SET standId = 1 WHERE id = :id',
+            ['id' => $riderRentId]
+        );
+        $holderRentId = $this->insertHistory($holderId, Action::FORCE_RENT, '1234', $time);
+        $this->insertHistory($holderId, Action::RETURN, '2', $time->modify('+1 hour'), $holderRentId);
+
+        $tester = new CommandTester((new Application(self::$kernel))->find('app:migrate_rental_history'));
+        $tester->execute(['--bike' => self::BIKE_NUMBER]);
+        $tester->assertCommandIsSuccessful();
+
+        $inserted = $this->client->getContainer()->get(DbInterface::class)->query(
+            'SELECT userId, time FROM history WHERE pairActionId = :id AND action = :action',
+            ['id' => $riderRentId, 'action' => Action::FORCE_RETURN->value]
+        )->fetchAssoc();
+        $this->assertSame(['userId' => $holderId, 'time' => $handover], $inserted);
+
+        $trip = $this->requestTrip(self::HOLDER_PHONE_NUMBER);
+        $this->assertSame($handover, $trip['rentTime']);
+        $this->assertSame($time->modify('+1 hour')->format('Y-m-d H:i:s'), $trip['returnTime']);
+        $this->assertSame('STAND2', $trip['standName']);
+
+        $after = $stats->getUserStatsForYear($holderId, (int)$time->modify('+1 hour')->format('Y'));
+        $this->assertSame($before['rental_count'] + 1, $after['rental_count']);
+        $this->assertSame($before['total_rental_duration'] + 3600, $after['total_rental_duration']);
     }
 
     /**
