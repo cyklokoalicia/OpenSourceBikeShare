@@ -387,6 +387,8 @@ class HistoryRepository
     /**
      * Returns last N trips (rent then return) for a user.
      * Each trip has: rentTime, bikeNumber, returnTime, standName (to), fromStandName (from).
+     * returnTime and standName are null while no return is recorded as closing the rental:
+     * it is still open, was cancelled by a revert, or its history has not been migrated yet.
      *
      * @return array<int, array{
      *   rentTime: string,
@@ -398,25 +400,21 @@ class HistoryRepository
      */
     public function findUserTripHistory(int $userId, int $limit = 10): array
     {
+        // A trip ends only with the return paired to its rental; app:migrate_rental_history pairs the old ones.
         $rows = $this->db->query(
             "SELECT
               h.bikeNum AS bikeNumber,
               h.time AS rentTime,
-              (SELECT r.time FROM history r
-               WHERE r.userId = h.userId AND r.bikeNum = h.bikeNum
-                 AND r.action IN (:returnAction, :forceReturnAction) AND r.time >= h.time
-               ORDER BY r.time ASC, r.id ASC LIMIT 1) AS returnTime,
-              (SELECT s.standName FROM history r
-               LEFT JOIN stands s ON s.standId = r.parameter
-               WHERE r.userId = h.userId AND r.bikeNum = h.bikeNum
-                 AND r.action IN (:returnAction2, :forceReturnAction2) AND r.time >= h.time
-               ORDER BY r.time ASC, r.id ASC LIMIT 1) AS standName,
+              c.time AS returnTime,
+              s.standName,
               (SELECT s2.standName FROM history r2
                LEFT JOIN stands s2 ON s2.standId = r2.parameter
                WHERE r2.bikeNum = h.bikeNum
-                 AND r2.action IN (:returnAction3, :forceReturnAction3) AND r2.time < h.time
+                 AND r2.action IN (:returnAction2, :forceReturnAction2) AND r2.time < h.time
                ORDER BY r2.time DESC, r2.id DESC LIMIT 1) AS fromStandName
             FROM history h
+            LEFT JOIN history c ON c.pairActionId = h.id AND c.action IN (:returnAction, :forceReturnAction)
+            LEFT JOIN stands s ON s.standId = c.parameter
             WHERE h.userId = :userId AND h.action IN (:rentAction, :forceRentAction)
             ORDER BY h.time DESC, h.id DESC
             LIMIT :limit",
@@ -428,8 +426,6 @@ class HistoryRepository
                 'forceReturnAction' => Action::FORCE_RETURN->value,
                 'returnAction2' => Action::RETURN->value,
                 'forceReturnAction2' => Action::FORCE_RETURN->value,
-                'returnAction3' => Action::RETURN->value,
-                'forceReturnAction3' => Action::FORCE_RETURN->value,
                 'limit' => $limit,
             ]
         )->fetchAllAssoc();
