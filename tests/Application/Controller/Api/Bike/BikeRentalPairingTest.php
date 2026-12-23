@@ -38,6 +38,21 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $this->userId = $this->login(self::USER_PHONE_NUMBER);
     }
 
+    protected function tearDown(): void
+    {
+        $this->db->query(
+            'UPDATE bikes SET currentUser = NULL,
+             currentStand = (SELECT standId FROM stands WHERE standName = :standName)
+             WHERE bikeNum = :bikeNum',
+            ['standName' => self::STAND_NAME, 'bikeNum' => self::BIKE_NUMBER],
+        );
+        $this->db->query(
+            'DELETE FROM history WHERE bikeNum = :bikeNum AND id > :initialHistoryId',
+            ['bikeNum' => self::BIKE_NUMBER, 'initialHistoryId' => $this->initialHistoryId],
+        );
+        parent::tearDown();
+    }
+
     public function testNewCyclesAtTheSameTimeHaveSeparatePairsAndLeaveStartsUnchanged(): void
     {
         $rentIds = [];
@@ -121,6 +136,59 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $repository = $this->client->getContainer()->get(HistoryRepository::class);
         $repository->addItem($adminId, self::BIKE_NUMBER, Action::FORCE_RETURN, '1');
         self::assertNull($repository->findCurrentRentId(self::BIKE_NUMBER, $adminId));
+    }
+
+    public function testRevertLinksTheCancelledRentAndTheNextRentalPairsNormally(): void
+    {
+        $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
+        self::assertResponseIsSuccessful();
+        $this->revertBike();
+        $this->login(self::USER_PHONE_NUMBER);
+        $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
+        self::assertResponseIsSuccessful();
+        $this->returnBike();
+        $rows = $this->history();
+        self::assertSame(['RENT', 'REVERT', 'RENT', 'RETURN', 'RENT', 'RETURN'], array_column($rows, 'action'));
+        self::assertSame(
+            [null, $rows[0]['id'], null, null, null, $rows[4]['id']],
+            array_column($rows, 'pairActionId')
+        );
+    }
+
+    public function testRevertLinksAForcedRent(): void
+    {
+        $this->login(self::ADMIN_PHONE_NUMBER);
+        $this->client->request('POST', '/api/v1/admin/rentals/force', ['bikeNumber' => self::BIKE_NUMBER]);
+        self::assertResponseIsSuccessful();
+        $this->revertBike();
+        $rows = $this->history();
+        self::assertSame(['FORCERENT', 'REVERT', 'RENT', 'RETURN'], array_column($rows, 'action'));
+        self::assertSame([null, $rows[0]['id'], null, null], array_column($rows, 'pairActionId'));
+    }
+
+    public function testRevertWithoutARecordedRentStaysUnlinked(): void
+    {
+        // A completed rental gives the revert a lock code, but it must not be linked again.
+        $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
+        self::assertResponseIsSuccessful();
+        $this->returnBike();
+        $this->db->query(
+            'UPDATE bikes SET currentUser = :userId, currentStand = NULL WHERE bikeNum = :bikeNum',
+            ['userId' => $this->userId, 'bikeNum' => self::BIKE_NUMBER],
+        );
+        $this->revertBike();
+        $rows = $this->history();
+        self::assertSame(['RENT', 'RETURN', 'REVERT', 'RENT', 'RETURN'], array_column($rows, 'action'));
+        self::assertNull($rows[2]['pairActionId']);
+    }
+
+    private function revertBike(): void
+    {
+        $this->login(self::ADMIN_PHONE_NUMBER);
+        $this->client->request('POST', '/api/v1/admin/reverts', ['bikeNumber' => self::BIKE_NUMBER]);
+        self::assertResponseIsSuccessful();
+        $response = json_decode($this->client->getResponse()->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('bike.revert.success', $response['data']['code']);
     }
 
     private function returnBike(bool $force = false): void

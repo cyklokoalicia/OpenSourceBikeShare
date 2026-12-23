@@ -85,6 +85,9 @@ it logs "Error creating SMS connector" and silently drops every outgoing SMS.
 
 ## Rental history pairs
 
+Reverts are linked to the rental they cancel when they are written. Run the command below once
+after this upgrade to link older ones.
+
 Fill missing `pairActionId` values and normalize unambiguous reverse links across the full history:
 
 ```bash
