@@ -6,9 +6,12 @@ namespace BikeShare\Test\Application\Controller\Api\Bike;
 
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
+use BikeShare\Mail\MailSenderInterface;
 use BikeShare\Rent\BikeCodeGenerator\BikeCodeGenerator;
 use BikeShare\Rent\BikeCodeGenerator\BikeCodeGeneratorInterface;
 use BikeShare\Repository\HistoryRepository;
+use BikeShare\Repository\StandRepository;
+use BikeShare\Sms\DebugSmsSender;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\Clock\NativeClock;
 
@@ -18,6 +21,7 @@ use Symfony\Component\Clock\NativeClock;
 class ConcurrentRentalTest extends BikeSharingWebTestCase
 {
     private const BIKE_NUMBER = 8;
+    private const STACK_TOP_BIKE = 9;
     private const USER_PHONE_NUMBER = '421951111111';
     private const USER_ID = 4;
     private const OTHER_USER_ID = 5;
@@ -58,11 +62,7 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
 
     protected function tearDown(): void
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :currentUser, currentStand = :currentStand, currentCode = :currentCode
-             WHERE bikeNum = :bikeNum',
-            $this->originalBike + ['bikeNum' => self::BIKE_NUMBER],
-        );
+        $this->restoreBike(self::BIKE_NUMBER, $this->originalBike);
         $this->db->query('DELETE FROM credit WHERE userId = :userId', ['userId' => self::USER_ID]);
         if ($this->originalCredit !== null) {
             $this->db->query(
@@ -97,6 +97,24 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
         self::assertSame('bike.rent.error.already_rented_by_current_user', $response['code']);
         self::assertSame('7777', $response['params']['currentCode']);
         self::assertSame([], $this->newHistory());
+    }
+
+    public function testALostRentIsNotReportedAsAStackViolation(): void
+    {
+        $this->setEnvVar('WATCHES_STACK', '1');
+        $originalTopBike = $this->bike(self::STACK_TOP_BIKE);
+        try {
+            $this->putOnTopOfTheStack(self::STACK_TOP_BIKE);
+
+            $this->rentWhileAssigning(self::OTHER_USER_ID, '4321');
+
+            self::assertResponseStatusCodeSame(409);
+            $container = $this->client->getContainer();
+            self::assertSame([], $container->get(MailSenderInterface::class)->getSentMessages());
+            self::assertSame([], $container->get(DebugSmsSender::class)->getSentMessages());
+        } finally {
+            $this->restoreBike(self::STACK_TOP_BIKE, $originalTopBike);
+        }
     }
 
     public function testADoubleReturnIsChargedOnce(): void
@@ -183,6 +201,37 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
     }
 
+    private function putOnTopOfTheStack(int $bikeNumber): void
+    {
+        $this->db->query(
+            'UPDATE bikes SET currentUser = NULL, currentStand = :standId WHERE bikeNum = :bikeNum',
+            ['standId' => self::STAND_ID, 'bikeNum' => $bikeNumber],
+        );
+        $this->db->query(
+            "INSERT INTO history (userId, bikeNum, action, parameter, time)
+             VALUES (:userId, :bikeNum, 'FORCERETURN', :standId, :time)",
+            [
+                'userId' => self::OTHER_USER_ID,
+                'bikeNum' => $bikeNumber,
+                'standId' => self::STAND_ID,
+                'time' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'),
+            ],
+        );
+        self::assertSame(
+            $bikeNumber,
+            $this->client->getContainer()->get(StandRepository::class)->findLastReturnedBikeOnStand(self::STAND_ID),
+        );
+    }
+
+    private function restoreBike(int $bikeNumber, array $bike): void
+    {
+        $this->db->query(
+            'UPDATE bikes SET currentUser = :currentUser, currentStand = :currentStand, currentCode = :currentCode
+             WHERE bikeNum = :bikeNum',
+            $bike + ['bikeNum' => $bikeNumber],
+        );
+    }
+
     private function login(): void
     {
         $this->client->loginUser(
@@ -190,11 +239,11 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
         );
     }
 
-    private function bike(): array
+    private function bike(int $bikeNumber = self::BIKE_NUMBER): array
     {
         return $this->db->query(
             'SELECT currentUser, currentStand, currentCode FROM bikes WHERE bikeNum = :bikeNum',
-            ['bikeNum' => self::BIKE_NUMBER],
+            ['bikeNum' => $bikeNumber],
         )->fetchAssoc();
     }
 

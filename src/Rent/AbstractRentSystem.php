@@ -48,6 +48,7 @@ abstract class AbstractRentSystem implements RentSystemInterface
             return $this->error('bike.rent.error.not_found', ['bikeNumber' => $bikeId]);
         }
 
+        $stackViolation = null;
         if ($force === false) {
             if ($bike['userId'] == $userId) {
                 return $this->error(
@@ -102,17 +103,19 @@ abstract class AbstractRentSystem implements RentSystemInterface
                 // An unknown stack top (no bike here was ever returned to this stand) is not a violation.
                 $isStackViolation = $stackTopBike !== null && $stackTopBike !== $bikeId;
                 if ($this->stackWatchEnabled && $isStackViolation) {
-                    $this->eventDispatcher->dispatch(
-                        new StackWatchViolationEvent(
-                            $bikeId,
-                            (int)$userId,
-                            $stackTopBike,
-                            $stand['standName'] ?? ''
-                        )
+                    $stackViolation = new StackWatchViolationEvent(
+                        $bikeId,
+                        (int)$userId,
+                        $stackTopBike,
+                        $stand['standName'] ?? ''
                     );
                 }
 
                 if ($this->forceStack && $isStackViolation) {
+                    if ($stackViolation !== null) {
+                        $this->eventDispatcher->dispatch($stackViolation);
+                    }
+
                     return $this->error(
                         'bike.rent.error.stack_top_bike',
                         ['bikeNumber' => $bikeId, 'stackTopBike' => $stackTopBike]
@@ -146,6 +149,11 @@ abstract class AbstractRentSystem implements RentSystemInterface
             $force ? Action::FORCE_RENT : Action::RENT,
             $newCode,
         );
+
+        // Only now: a rider who lost the bike to another request must not be reported as having taken it.
+        if ($stackViolation !== null) {
+            $this->eventDispatcher->dispatch($stackViolation);
+        }
 
         $this->eventDispatcher->dispatch(
             new BikeRentEvent($bikeId, $userId, $force)
