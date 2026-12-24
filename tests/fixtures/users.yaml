@@ -76,3 +76,9 @@ stdClass:
     privileges: 0
     number: 421951999999
     password: '<(password_hash("password", PASSWORD_BCRYPT, ["cost" => 13]))>'
+
+  userForOldPasswordHashTest (extends defaultUser):
+    userId: 14
+    privileges: 0
+    number: 421951101010
+    password: '<hash("sha512", "password")>'
