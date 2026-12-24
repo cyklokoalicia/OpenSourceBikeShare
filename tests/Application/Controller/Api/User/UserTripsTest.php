@@ -131,6 +131,35 @@ class UserTripsTest extends BikeSharingWebTestCase
         $this->assertNull($trip['standName']);
     }
 
+    public function testARevertAddsNoTripToTheAdminWhoMadeIt(): void
+    {
+        $time = new \DateTimeImmutable('-1 day');
+        $userId = $this->getUserId(self::USER_PHONE_NUMBER);
+        $adminId = $this->getUserId(self::HOLDER_PHONE_NUMBER);
+        $adminRentId = $this->insertHistory($adminId, Action::RENT, '1111', $time->modify('-1 hour'));
+        $this->insertHistory($adminId, Action::RETURN, '1', $time->modify('-30 minutes'), $adminRentId);
+        $rentId = $this->insertHistory($userId, Action::RENT, '1234', $time);
+        $this->insertRevert($adminId, $rentId, $time->modify('+10 minutes'));
+
+        $trip = $this->requestTrip(self::HOLDER_PHONE_NUMBER);
+
+        $this->assertSame($time->modify('-1 hour')->format('Y-m-d H:i:s'), $trip['rentTime']);
+        $this->assertSame($time->modify('-30 minutes')->format('Y-m-d H:i:s'), $trip['returnTime']);
+    }
+
+    public function testARentalCancelledByItsOwnUserIsListedOnce(): void
+    {
+        $time = new \DateTimeImmutable('-1 day');
+        $adminId = $this->getUserId(self::HOLDER_PHONE_NUMBER);
+        $rentId = $this->insertHistory($adminId, Action::RENT, '1234', $time);
+        $this->insertRevert($adminId, $rentId, $time->modify('+10 minutes'));
+
+        $trip = $this->requestTrip(self::HOLDER_PHONE_NUMBER);
+
+        $this->assertSame($time->format('Y-m-d H:i:s'), $trip['rentTime']);
+        $this->assertNull($trip['returnTime']);
+    }
+
     public function testTheAdminsOwnTripStaysWhenTheMigrationCompletesTheRidersRental(): void
     {
         // noon keeps every event of the scenario within one year of the statistics
@@ -192,6 +221,14 @@ class UserTripsTest extends BikeSharingWebTestCase
         $this->insertHistory($holderId, Action::RETURN, '2', $time->modify('+30 minutes'), $holderRentId);
 
         return $time;
+    }
+
+    /** The three rows AbstractRentSystem::revertBike() writes. */
+    private function insertRevert(int $userId, int $cancelledRentId, \DateTimeImmutable $time): void
+    {
+        $this->insertHistory($userId, Action::REVERT, '1|1234', $time, $cancelledRentId);
+        $this->insertHistory($userId, Action::RENT, '1234', $time);
+        $this->insertHistory($userId, Action::RETURN, '1', $time);
     }
 
     private function insertHistory(
