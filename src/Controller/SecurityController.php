@@ -38,10 +38,8 @@ class SecurityController extends AbstractController
     ) {
     }
 
-    public function login(
-        bool $isSmsSystemEnabled,
-        AuthenticationUtils $authenticationUtils
-    ): Response {
+    public function login(AuthenticationUtils $authenticationUtils): Response
+    {
         if ($this->getUser() !== null) {
             return $this->redirectToRoute('home');
         }
@@ -52,7 +50,6 @@ class SecurityController extends AbstractController
         return $this->render(
             'security/login.html.twig',
             [
-                'isSmsSystemEnabled' => $isSmsSystemEnabled,
                 'last_username' => $lastUsername,
                 'error' => $error,
             ]
@@ -66,7 +63,6 @@ class SecurityController extends AbstractController
     }
 
     public function resetPassword(
-        bool $isSmsSystemEnabled,
         Request $request,
         PhonePurifierInterface $phonePurifier,
         RateLimiterFactory $passwordResetIpLimiter,
@@ -106,13 +102,7 @@ class SecurityController extends AbstractController
             return $this->redirectToRoute('reset_password');
         }
 
-        return $this->render(
-            'security/reset_password.html.twig',
-            [
-                'form' => $form,
-                'isSmsSystemEnabled' => $isSmsSystemEnabled,
-            ]
-        );
+        return $this->render('security/reset_password.html.twig', ['form' => $form]);
     }
 
     public function resetPasswordConfirm(
