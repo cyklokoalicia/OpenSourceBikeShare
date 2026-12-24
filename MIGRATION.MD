@@ -95,6 +95,22 @@ Regex of the host names the site answers to; requests for any other host get 400
 e-mail confirmation mails carry absolute links built from the request's host, so without it a forged
 `Host` header could point those links at another site. Empty or undefined accepts any host, as before.
 
+Failed logins are now limited, on the web form and on `/api/v1/auth/token` together: 10 per phone number
+and client address, and 100 per client address, in 15 minutes (an IPv6 client counts by its /64 network). **If a reverse proxy (nginx, a load balancer,
+a CDN) stands in front of the application, set `TRUSTED_PROXIES`:**
+
+```
+TRUSTED_PROXIES=10.0.0.2,10.0.5.0/28
+```
+
+Comma-separated addresses or CIDR ranges of your own proxies only, as the application sees them. It then takes
+the client address and protocol from their `X-Forwarded-For` and `X-Forwarded-Proto` headers. Left empty behind
+a proxy, all users count as one address and share one IP limit, also for password reset requests. Listing
+anything else lets clients forge their address. In particular, do not list a whole Docker range (such as
+`172.16.0.0/12`, which includes the gateway) while the application port can also be reached directly, not only
+through the proxy. Without a proxy leave it empty. A proxy that serves HTTPS must
+send `X-Forwarded-Proto: https`; if you copied the bundled `nginx.conf`, rename its `X-Forward-Proto` header.
+
 `SMS_CONNECTOR=textmagic` is no longer supported: the Textmagic connector was removed.
 Switch to `eurosms` or `disabled`. An unknown value does not stop the app from booting;
 it logs "Error creating SMS connector" and silently drops every outgoing SMS.
