@@ -10,29 +10,33 @@ use BikeShare\Repository\UserSettingsRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\DomCrawler\Field\ChoiceFormField;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\PasswordHasher\Hasher\PasswordHasherFactoryInterface;
 
 class LoginControllerTest extends BikeSharingWebTestCase
 {
     private const USER_PHONE_NUMBER = '421951555555';
     private const USER_PHONE_PASSWORD = 'password';
+    private const OLD_HASH_USER_PHONE_NUMBER = '421951101010';
     private const REMEMBER_ME_COOKIE = 'REMEMBERME';
 
-    private string $originalPasswordHash;
+    private string $oldPasswordHash;
 
     protected function setUp(): void
     {
         parent::setUp();
         $user = $this->client->getContainer()->get(UserProvider::class)->loadUserByIdentifier(self::USER_PHONE_NUMBER);
         $this->client->getContainer()->get(UserSettingsRepository::class)->saveLocale($user->getUserId(), 'en');
-        $this->originalPasswordHash = $user->getPassword();
+        $this->oldPasswordHash = $this->readOldHashUserPassword();
     }
 
     protected function tearDown(): void
     {
         $user = $this->client->getContainer()->get(UserProvider::class)->loadUserByIdentifier(self::USER_PHONE_NUMBER);
         $this->client->getContainer()->get(UserSettingsRepository::class)->saveLocale($user->getUserId(), 'en');
-        $this->storePasswordHash($this->originalPasswordHash);
+        // the login upgrades the hash, the next test needs the old one again
+        $this->client->getContainer()->get(DbInterface::class)->query(
+            'UPDATE users SET password = :password WHERE number = :number',
+            ['password' => $this->oldPasswordHash, 'number' => self::OLD_HASH_USER_PHONE_NUMBER]
+        );
         parent::tearDown();
     }
 
@@ -79,8 +83,6 @@ class LoginControllerTest extends BikeSharingWebTestCase
 
     public function testTheFirstLoginWithAnOldHashHolds(): void
     {
-        $this->storeLegacyPasswordHash();
-
         $this->logInThroughTheForm(false);
 
         $this->assertPasswordHashIsModern();
@@ -90,8 +92,6 @@ class LoginControllerTest extends BikeSharingWebTestCase
 
     public function testTheFirstLoginWithAnOldHashHoldsWithRememberMe(): void
     {
-        $this->storeLegacyPasswordHash();
-
         $this->logInThroughTheForm(true);
 
         $this->assertPasswordHashIsModern();
@@ -111,7 +111,7 @@ class LoginControllerTest extends BikeSharingWebTestCase
     {
         $crawler = $this->client->request(Request::METHOD_GET, '/login');
         $form = $crawler->selectButton('Login')->form([
-            'number' => self::USER_PHONE_NUMBER,
+            'number' => self::OLD_HASH_USER_PHONE_NUMBER,
             'password' => self::USER_PHONE_PASSWORD,
         ]);
         $checkbox = $form['_remember_me'];
@@ -122,26 +122,16 @@ class LoginControllerTest extends BikeSharingWebTestCase
         $this->assertResponseRedirects();
     }
 
-    private function storeLegacyPasswordHash(): void
-    {
-        $hasher = $this->client->getContainer()->get(PasswordHasherFactoryInterface::class)
-            ->getPasswordHasher('legacy_sha512');
-        $this->storePasswordHash($hasher->hash(self::USER_PHONE_PASSWORD));
-    }
-
-    private function storePasswordHash(string $hash): void
-    {
-        $this->client->getContainer()->get(DbInterface::class)->query(
-            'UPDATE users SET password = :password WHERE number = :number',
-            ['password' => $hash, 'number' => self::USER_PHONE_NUMBER]
-        );
-    }
-
     private function assertPasswordHashIsModern(): void
     {
-        $hash = $this->client->getContainer()->get(UserProvider::class)
-            ->loadUserByIdentifier(self::USER_PHONE_NUMBER)->getPassword();
+        $hash = $this->readOldHashUserPassword();
         $this->assertNotNull(password_get_info($hash)['algo']);
         $this->assertTrue(password_verify(self::USER_PHONE_PASSWORD, $hash));
+    }
+
+    private function readOldHashUserPassword(): string
+    {
+        return $this->client->getContainer()->get(UserProvider::class)
+            ->loadUserByIdentifier(self::OLD_HASH_USER_PHONE_NUMBER)->getPassword();
     }
 }
