@@ -389,6 +389,7 @@ class HistoryRepository
      * Each trip has: rentTime, bikeNumber, returnTime, standName (to), fromStandName (from).
      * returnTime and standName are null while no return is recorded as closing the rental:
      * it is still open, was cancelled by a revert, or its history has not been migrated yet.
+     * The service RENT that a revert writes to put the bike back is not a trip and is left out.
      *
      * @return array<int, array{
      *   rentTime: string,
@@ -416,6 +417,11 @@ class HistoryRepository
             LEFT JOIN history c ON c.pairActionId = h.id AND c.action IN (:returnAction, :forceReturnAction)
             LEFT JOIN stands s ON s.standId = c.parameter
             WHERE h.userId = :userId AND h.action IN (:rentAction, :forceRentAction)
+              AND NOT EXISTS (
+                SELECT 1 FROM history v
+                WHERE v.bikeNum = h.bikeNum AND v.userId = h.userId AND v.time = h.time
+                  AND v.action = :revertAction AND v.id < h.id
+              )
             ORDER BY h.time DESC, h.id DESC
             LIMIT :limit",
             [
@@ -426,6 +432,7 @@ class HistoryRepository
                 'forceReturnAction' => Action::FORCE_RETURN->value,
                 'returnAction2' => Action::RETURN->value,
                 'forceReturnAction2' => Action::FORCE_RETURN->value,
+                'revertAction' => Action::REVERT->value,
                 'limit' => $limit,
             ]
         )->fetchAllAssoc();
