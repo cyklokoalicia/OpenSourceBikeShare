@@ -17,6 +17,7 @@ class BikeForceRentReturnTest extends BikeSharingWebTestCase
     private const ADMIN_PHONE_NUMBER = '421951222222';
     private const BIKE_NUMBER = 6;
     private const STAND_NAME = 'STAND1';
+    private const UNKNOWN_BIKE_NUMBER = 99999;
 
     public function testForce(): void
     {
@@ -180,6 +181,29 @@ class BikeForceRentReturnTest extends BikeSharingWebTestCase
             'Please, rotate the lockpad to 0000 when leaving\.\s*Wipe the bike clean if it is dirty, please\./',
             $sent['text'],
             'Send message is not logged'
+        );
+    }
+
+    public function testForcedReturnOfAnUnknownBikeIsAnError(): void
+    {
+        $admin = $this->client->getContainer()->get(UserProvider::class)
+            ->loadUserByIdentifier(self::ADMIN_PHONE_NUMBER);
+        $this->client->loginUser($admin);
+        $db = $this->client->getContainer()->get(DbInterface::class);
+        $lastHistoryId = $db->query('SELECT MAX(id) AS id FROM history')->fetchAssoc()['id'];
+
+        $this->client->request(
+            Request::METHOD_POST,
+            '/api/v1/admin/returns/force',
+            ['bikeNumber' => self::UNKNOWN_BIKE_NUMBER, 'standName' => self::STAND_NAME]
+        );
+
+        $this->assertResponseStatusCodeSame(409);
+        $this->assertSame('bike.rent.error.not_found', $this->decodeJsonResponse()['code']);
+        $this->assertSame(
+            $lastHistoryId,
+            $this->client->getContainer()->get(DbInterface::class)
+                ->query('SELECT MAX(id) AS id FROM history')->fetchAssoc()['id']
         );
     }
 }

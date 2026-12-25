@@ -48,6 +48,7 @@ abstract class AbstractRentSystem implements RentSystemInterface
             return $this->error('bike.rent.error.not_found', ['bikeNumber' => $bikeId]);
         }
 
+        $stackViolation = null;
         if ($force === false) {
             if ($bike['userId'] == $userId) {
                 return $this->error(
@@ -82,37 +83,39 @@ abstract class AbstractRentSystem implements RentSystemInterface
                 }
             }
 
+            $standid = (int)$bike['currentStand'];
+            $stand = $this->standRepository->findItem($standid);
+            if (empty($stand)) {
+                return $this->error('bike.rent.error.not_found', ['bikeNumber' => $bikeId]);
+            }
+            $status = StandStatus::from($stand['status']);
+
+            if ($status === StandStatus::INACTIVE) {
+                return $this->error('bike.rent.error.inactive_stand');
+            }
+            if (!$status->isRentablePublic() && $user['privileges'] < 1) {
+                return $this->error('bike.rent.error.service_stand');
+            }
+
             if ($this->forceStack || $this->stackWatchEnabled) {
-                $standid = $bike['currentStand'];
-                $stackTopBike = $this->standRepository->findLastReturnedBikeOnStand((int)$standid);
-
-                $stand = $this->standRepository->findItem((int)$standid);
-                if (empty($stand)) {
-                    return $this->error('bike.rent.error.not_found', ['bikeNumber' => $bikeId]);
-                }
-                $status = StandStatus::from($stand['status']);
-
-                if ($status === StandStatus::INACTIVE) {
-                    return $this->error('bike.rent.error.inactive_stand');
-                }
-                if (!$status->isRentablePublic() && $user['privileges'] < 1) {
-                    return $this->error('bike.rent.error.service_stand');
-                }
+                $stackTopBike = $this->standRepository->findLastReturnedBikeOnStand($standid);
 
                 // An unknown stack top (no bike here was ever returned to this stand) is not a violation.
                 $isStackViolation = $stackTopBike !== null && $stackTopBike !== $bikeId;
                 if ($this->stackWatchEnabled && $isStackViolation) {
-                    $this->eventDispatcher->dispatch(
-                        new StackWatchViolationEvent(
-                            $bikeId,
-                            (int)$userId,
-                            $stackTopBike,
-                            $stand['standName'] ?? ''
-                        )
+                    $stackViolation = new StackWatchViolationEvent(
+                        $bikeId,
+                        (int)$userId,
+                        $stackTopBike,
+                        $stand['standName'] ?? ''
                     );
                 }
 
                 if ($this->forceStack && $isStackViolation) {
+                    if ($stackViolation !== null) {
+                        $this->eventDispatcher->dispatch($stackViolation);
+                    }
+
                     return $this->error(
                         'bike.rent.error.stack_top_bike',
                         ['bikeNumber' => $bikeId, 'stackTopBike' => $stackTopBike]
@@ -126,7 +129,19 @@ abstract class AbstractRentSystem implements RentSystemInterface
 
         $newCode = $this->codeGenerator->generate();
 
-        $this->bikeRepository->assignToUser($bikeId, $userId, $newCode);
+        $isAssigned = $this->bikeRepository->assignToUser($bikeId, $userId, $newCode, onlyIfFree: !$force);
+        if (!$force && !$isAssigned) {
+            // Another request took the bike after it was checked above.
+            $bike = $this->bikeRepository->findItem($bikeId);
+            if ($bike['userId'] == $userId) {
+                return $this->error(
+                    'bike.rent.error.already_rented_by_current_user',
+                    ['bikeNumber' => $bikeId, 'currentCode' => $bike['currentCode']]
+                );
+            }
+
+            return $this->error('bike.rent.error.already_rented', ['bikeNumber' => $bikeId]);
+        }
 
         $this->historyRepository->addItem(
             $userId,
@@ -134,6 +149,11 @@ abstract class AbstractRentSystem implements RentSystemInterface
             $force ? Action::FORCE_RENT : Action::RENT,
             $newCode,
         );
+
+        // Only now: a rider who lost the bike to another request must not be reported as having taken it.
+        if ($stackViolation !== null) {
+            $this->eventDispatcher->dispatch($stackViolation);
+        }
 
         $this->eventDispatcher->dispatch(
             new BikeRentEvent($bikeId, $userId, $force)
@@ -173,6 +193,8 @@ abstract class AbstractRentSystem implements RentSystemInterface
             if (empty($bike) || $bike['userId'] != $userId) {
                 return $this->error('bike.return.error.no_rented_bikes');
             }
+        } elseif (empty($bike)) {
+            return $this->error('bike.rent.error.not_found', ['bikeNumber' => $bikeId]);
         }
 
         $pairActionId = !empty($bike['userId'])
@@ -181,7 +203,11 @@ abstract class AbstractRentSystem implements RentSystemInterface
 
         $currentCode = $bike['currentCode'];
 
-        $this->bikeRepository->returnToStand($bikeId, $standId, $force ? null : $userId);
+        $isReturned = $this->bikeRepository->returnToStand($bikeId, $standId, $force ? null : $userId);
+        if (!$force && !$isReturned) {
+            // Another request returned the bike first: it has already been charged and recorded.
+            return $this->error('bike.return.error.no_rented_bikes');
+        }
 
         $userNote = null;
         if ($note) {
