@@ -54,6 +54,7 @@
     "symfony/rate-limiter": "^6.4",
     "symfony/runtime": "^6.0",
     "symfony/security-bundle": "^6.0",
+    "symfony/security-http": "^6.4.46|^7.4.18",
     "symfony/translation": "^6.0",
     "symfony/twig-bundle": "^6.0",
     "symfony/validator": "^6.4",
@@ -78,6 +79,9 @@
       "symfony/runtime": true,
       "symfony/flex": true,
       "dealerdirect/phpcodesniffer-composer-installer": true
+    },
+    "platform": {
+      "php": "8.4.28"
     },
     "sort-packages": true
   },

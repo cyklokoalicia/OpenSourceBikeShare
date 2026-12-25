@@ -125,6 +125,34 @@ Or use the Composer shortcut:
 docker compose exec web composer test
 ```
 
+Deploying to production
+----------
+`composer.lock` is part of the repository, so production gets exactly the package versions that were tested.
+Use the PHP version the site runs on for every command (on shared hosting it may be called `php8.4`).
+
+1. Back up the database.
+2. Get the code and check that the server has everything the packages need:
+```bash
+git pull
+composer check-platform-reqs --no-dev
+```
+3. Apply the changes from `MIGRATION.MD` for the new version, if there are any.
+4. Install the packages and clear the cache:
+```bash
+composer install --no-dev --optimize-autoloader --no-interaction
+php bin/console cache:clear
+```
+
+Never run `composer update` on the server.
+
+If the server still has its own `composer.lock` from the time when the file was not in the repository, copy it aside before the first `git pull`: Git replaces it.
+
+To go back to the previous version, check out its tag or commit and repeat step 4:
+```bash
+git checkout <previous tag or commit>
+```
+A change of the database is not undone by this.
+
 Need help to set it up?
 ---------
 **We are also available to help you to set up your own bike sharing system** including the real world part (the stands, bicycles, locks etc.).

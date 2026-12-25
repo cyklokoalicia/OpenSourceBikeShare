@@ -39,6 +39,9 @@ jobs:
         with:
           php-version: ${{ matrix.php-version }}
 
+      - name: Check composer.json and composer.lock
+        run: composer validate --strict
+
       - name: Install dependencies
         run: composer install
 

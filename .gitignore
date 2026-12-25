@@ -6,6 +6,5 @@ docker-data
 db-data
 vendor
 config.php
-composer.lock
 var
 docker-compose.override.yml
