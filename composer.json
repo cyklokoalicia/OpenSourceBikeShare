@@ -35,7 +35,7 @@
     "lcobucci/jwt": "^5.4",
     "monolog/monolog": "^3.0",
     "phpmailer/phpmailer": "^7.1.1",
-    "sentry/sentry-symfony": "^5.1",
+    "sentry/sentry-symfony": "^6.0",
     "symfony/asset": "^6.0",
     "symfony/clock": "^6.4",
     "symfony/config": "^6.0",
