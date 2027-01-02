@@ -7,18 +7,20 @@ namespace BikeShare\Repository;
 use BikeShare\Db\DbInterface;
 use BikeShare\Enum\Action;
 use Psr\Log\LoggerInterface;
+use Symfony\Component\Clock\ClockInterface;
 
 class StatsRepository
 {
     public function __construct(
         private readonly DbInterface $db,
         private readonly LoggerInterface $logger,
+        private readonly ClockInterface $clock,
     ) {
     }
 
     public function getUserStatsForYear(int $userId, int $year): array
     {
-        $currentYear = (int)date('Y');
+        $currentYear = (int)$this->clock->now()->format('Y');
         if ($year > $currentYear || $year < 2000) {
             throw new \InvalidArgumentException('Invalid year provided');
         }
