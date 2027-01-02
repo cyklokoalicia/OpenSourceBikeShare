@@ -6,6 +6,8 @@ namespace BikeShare\Test\Application\Controller\Api\Bike;
 
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
+use BikeShare\Rent\Enum\RentSystemType;
+use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -17,11 +19,11 @@ class RentFromClosedStandTest extends BikeSharingWebTestCase
     private const BIKE_NUMBER = 12;
     private const USER_PHONE_NUMBER = '421951111111';
     private const ADMIN_PHONE_NUMBER = '421951222222';
-    private const SERVICE_STAND_ID = 6;
-    private const INACTIVE_STAND_ID = 8;
+    private const ACTIVE_STAND_NAME = 'STAND1';
+    private const SERVICE_STAND_NAME = 'SERVICE_STAND';
+    private const INACTIVE_STAND_NAME = 'INACTIVE_STAND';
 
     private DbInterface $db;
-    private array $originalBike;
     private int $initialHistoryId;
 
     protected function setUp(): void
@@ -32,20 +34,12 @@ class RentFromClosedStandTest extends BikeSharingWebTestCase
         parent::setUp();
         $this->db = $this->client->getContainer()->get(DbInterface::class);
 
-        $this->originalBike = $this->db->query(
-            'SELECT currentUser, currentStand, currentCode FROM bikes WHERE bikeNum = :bikeNum',
-            ['bikeNum' => self::BIKE_NUMBER],
-        )->fetchAssoc();
         $this->initialHistoryId = (int)$this->db->query('SELECT MAX(id) AS id FROM history')->fetchAssoc()['id'];
     }
 
     protected function tearDown(): void
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :currentUser, currentStand = :currentStand, currentCode = :currentCode
-             WHERE bikeNum = :bikeNum',
-            $this->originalBike + ['bikeNum' => self::BIKE_NUMBER],
-        );
+        $this->putBikeOnStand(self::ACTIVE_STAND_NAME);
         $this->db->query('DELETE FROM history WHERE id > :id', ['id' => $this->initialHistoryId]);
 
         parent::tearDown();
@@ -53,7 +47,7 @@ class RentFromClosedStandTest extends BikeSharingWebTestCase
 
     public function testARiderCannotRentFromAnInactiveStand(): void
     {
-        $this->putBikeOnStand(self::INACTIVE_STAND_ID);
+        $this->putBikeOnStand(self::INACTIVE_STAND_NAME);
 
         $this->rent(self::USER_PHONE_NUMBER, '/api/v1/rentals');
 
@@ -63,7 +57,7 @@ class RentFromClosedStandTest extends BikeSharingWebTestCase
 
     public function testARiderCannotRentFromAServiceStand(): void
     {
-        $this->putBikeOnStand(self::SERVICE_STAND_ID);
+        $this->putBikeOnStand(self::SERVICE_STAND_NAME);
 
         $this->rent(self::USER_PHONE_NUMBER, '/api/v1/rentals');
 
@@ -73,7 +67,7 @@ class RentFromClosedStandTest extends BikeSharingWebTestCase
 
     public function testAnAdminCanRentFromAServiceStand(): void
     {
-        $this->putBikeOnStand(self::SERVICE_STAND_ID);
+        $this->putBikeOnStand(self::SERVICE_STAND_NAME);
 
         $this->rent(self::ADMIN_PHONE_NUMBER, '/api/v1/rentals');
 
@@ -83,7 +77,7 @@ class RentFromClosedStandTest extends BikeSharingWebTestCase
 
     public function testAForcedRentIgnoresTheStandStatus(): void
     {
-        $this->putBikeOnStand(self::INACTIVE_STAND_ID);
+        $this->putBikeOnStand(self::INACTIVE_STAND_NAME);
 
         $this->rent(self::ADMIN_PHONE_NUMBER, '/api/v1/admin/rentals/force');
 
@@ -91,12 +85,13 @@ class RentFromClosedStandTest extends BikeSharingWebTestCase
         $this->assertSame('bike.rent.success', $this->decodeApiResponseData()['code']);
     }
 
-    private function putBikeOnStand(int $standId): void
+    private function putBikeOnStand(string $standName): void
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = NULL, currentStand = :standId WHERE bikeNum = :bikeNum',
-            ['standId' => $standId, 'bikeNum' => self::BIKE_NUMBER],
-        );
+        $container = $this->client->getContainer();
+        $adminId = $container->get(UserProvider::class)->loadUserByIdentifier(self::ADMIN_PHONE_NUMBER)->getUserId();
+        $result = $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
+            ->returnBike($adminId, self::BIKE_NUMBER, $standName, '', true);
+        $this->assertFalse($result->isError());
     }
 
     private function rent(string $phoneNumber, string $uri): void
