@@ -64,7 +64,7 @@ class RepairedHistoryCreditTest extends BikeSharingWebTestCase
         $this->repair('FORCERETURN', $this->holderId);
 
         static::mockTime('2026-09-11 12:06:00');
-        $this->returnBike();
+        $this->returnByApi();
         self::assertSame(self::CREDIT, $this->credit());
     }
 
@@ -74,7 +74,7 @@ class RepairedHistoryCreditTest extends BikeSharingWebTestCase
         $this->repair('RETURN', $this->holderId);
 
         static::mockTime('2026-09-11 12:06:00');
-        $this->returnBike();
+        $this->returnByApi();
         self::assertSame(self::CREDIT, $this->credit());
     }
 
@@ -85,11 +85,11 @@ class RepairedHistoryCreditTest extends BikeSharingWebTestCase
         $this->setCredit(self::CREDIT);
         $this->post('/api/v1/rentals');
         static::mockTime('2026-09-11 10:01:00');
-        $this->returnBike();
+        $this->returnByApi();
         static::mockTime('2026-09-11 10:10:59');
         $this->post('/api/v1/rentals');
         static::mockTime('2026-09-11 10:17:00');
-        $this->returnBike();
+        $this->returnByApi();
         self::assertSame(self::CREDIT - self::RENTAL_FEE, $this->credit());
     }
 
@@ -104,7 +104,7 @@ class RepairedHistoryCreditTest extends BikeSharingWebTestCase
         );
 
         static::mockTime('2026-09-11 12:06:00');
-        $this->returnBike();
+        $this->returnByApi();
         self::assertSame(self::CREDIT - self::RENTAL_FEE, $this->credit());
     }
 
@@ -134,7 +134,7 @@ class RepairedHistoryCreditTest extends BikeSharingWebTestCase
         self::assertSame(['action' => $action, 'userId' => $userId, 'time' => '2026-09-11 12:00:00'], $row);
     }
 
-    private function returnBike(): void
+    private function returnByApi(): void
     {
         $this->post('/api/v1/returns', ['standName' => self::STAND_NAME]);
     }

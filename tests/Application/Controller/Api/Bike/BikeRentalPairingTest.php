@@ -30,7 +30,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         parent::setUp();
         $this->db = $this->client->getContainer()->get(DbInterface::class);
         $this->login(self::ADMIN_PHONE_NUMBER);
-        $this->returnBike(true);
+        $this->returnByApi(true);
         $this->initialHistoryId = (int)$this->db->query(
             'SELECT id FROM history WHERE bikeNum = :bikeNum ORDER BY id DESC LIMIT 1',
             ['bikeNum' => self::BIKE_NUMBER],
@@ -61,7 +61,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
             self::assertResponseIsSuccessful();
             $start = $this->history()[$cycle * 2];
             $rentIds[] = $start['id'];
-            $this->returnBike();
+            $this->returnByApi();
             self::assertSame($start, $this->history()[$cycle * 2]);
         }
         $rows = $this->history();
@@ -76,8 +76,8 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         self::assertResponseIsSuccessful();
         $start = $this->history()[0];
         $adminId = $this->login(self::ADMIN_PHONE_NUMBER);
-        $this->returnBike(true);
-        $this->returnBike(true);
+        $this->returnByApi(true);
+        $this->returnByApi(true);
         $rows = $this->history();
         self::assertSame($start, $rows[0]);
         self::assertSame(['RENT', 'FORCERETURN', 'FORCERETURN'], array_column($rows, 'action'));
@@ -91,7 +91,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $this->login(self::ADMIN_PHONE_NUMBER);
         $this->client->request('POST', '/api/v1/admin/rentals/force', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->returnBike();
+        $this->returnByApi();
         $rows = $this->history();
         self::assertSame(['FORCERENT', 'RETURN'], array_column($rows, 'action'));
         self::assertSame([null, $rows[0]['id']], array_column($rows, 'pairActionId'));
@@ -100,7 +100,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
     public function testForceReturnOfParkedBikeDoesNotInventAStart(): void
     {
         $this->login(self::ADMIN_PHONE_NUMBER);
-        $this->returnBike(true);
+        $this->returnByApi(true);
         $rows = $this->history();
         self::assertSame(['FORCERETURN'], array_column($rows, 'action'));
         self::assertNull($rows[0]['pairActionId']);
@@ -118,7 +118,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $repository = $this->client->getContainer()->get(HistoryRepository::class);
         $repository->addItem($adminId, self::BIKE_NUMBER, Action::FORCE_RETURN, '1', (int)$old['id']);
         self::assertSame((int)$current['id'], $repository->findCurrentRentId(self::BIKE_NUMBER, $adminId));
-        $this->returnBike();
+        $this->returnByApi();
         self::assertSame($current['id'], $this->history()[3]['pairActionId']);
     }
 
@@ -146,7 +146,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $this->login(self::USER_PHONE_NUMBER);
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->returnBike();
+        $this->returnByApi();
         $rows = $this->history();
         self::assertSame(['RENT', 'REVERT', 'RENT', 'RETURN', 'RENT', 'RETURN'], array_column($rows, 'action'));
         self::assertSame(
@@ -171,7 +171,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         // A completed rental gives the revert a lock code, but it must not be linked again.
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->returnBike();
+        $this->returnByApi();
         $this->db->query(
             'UPDATE bikes SET currentUser = :userId, currentStand = NULL WHERE bikeNum = :bikeNum',
             ['userId' => $this->userId, 'bikeNum' => self::BIKE_NUMBER],
@@ -191,7 +191,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         self::assertSame('bike.revert.success', $response['data']['code']);
     }
 
-    private function returnBike(bool $force = false): void
+    private function returnByApi(bool $force = false): void
     {
         $this->client->request('POST', $force ? '/api/v1/admin/returns/force' : '/api/v1/returns', [
             'bikeNumber' => self::BIKE_NUMBER, 'standName' => self::STAND_NAME,

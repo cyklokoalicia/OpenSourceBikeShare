@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace BikeShare\Test\Integration\Command;
 
 use BikeShare\Mail\MailSenderInterface;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\UserRepository;
 use BikeShare\Sms\DebugSmsSender;
 use BikeShare\SmsConnector\SmsConnectorInterface;
@@ -41,23 +39,15 @@ class LongRentalCheckCommandTest extends BikeSharingKernelTestCase
         $admin = self::getContainer()->get(UserRepository::class)
             ->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
 
-        self::getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
-            ->returnBike(
-                $admin['userId'],
-                self::BIKE_NUMBER,
-                self::STAND_NAME,
-                '',
-                true
-            );
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, force: true);
     }
 
     protected function tearDown(): void
     {
         $admin = self::getContainer()->get(UserRepository::class)
             ->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
-        $rentSystem = self::getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
-        $rentSystem->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, '', true);
-        $rentSystem->returnBike($admin['userId'], self::SECOND_BIKE_NUMBER, self::STAND_NAME, '', true);
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, force: true);
+        $this->returnBike($admin['userId'], self::SECOND_BIKE_NUMBER, self::STAND_NAME, force: true);
         self::getContainer()->get(DebugSmsSender::class)->reset();
 
         $_ENV['WATCHES_NUMBER_TOO_MANY'] = $this->watchesTooMany;
@@ -73,8 +63,7 @@ class LongRentalCheckCommandTest extends BikeSharingKernelTestCase
 
         $user = self::getContainer()->get(UserRepository::class)
             ->findItemByPhoneNumber(self::USER_PHONE_NUMBER);
-        self::getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
-            ->rentBike($user['userId'], self::BIKE_NUMBER);
+        $this->rentBike($user['userId'], self::BIKE_NUMBER);
 
         static::mockTime('+' . $_ENV['WATCHES_LONG_RENTAL'] . ' hours 15 minutes');
 
@@ -129,7 +118,6 @@ class LongRentalCheckCommandTest extends BikeSharingKernelTestCase
 
         $container = self::getContainer();
         $userRepository = $container->get(UserRepository::class);
-        $rentSystem = $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
         $first = $userRepository->findItemByPhoneNumber(self::USER_PHONE_NUMBER);
         $second = $userRepository->findItemByPhoneNumber(self::SECOND_USER_PHONE_NUMBER);
         $admin = $userRepository->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
@@ -138,9 +126,9 @@ class LongRentalCheckCommandTest extends BikeSharingKernelTestCase
             '/Notification delivery failed/',
             ['type' => 'long-rental-user', 'channel' => 'sms', 'userId' => $first['userId']]
         );
-        $rentSystem->returnBike($admin['userId'], self::SECOND_BIKE_NUMBER, self::STAND_NAME, '', true);
-        $this->assertFalse($rentSystem->rentBike($first['userId'], self::BIKE_NUMBER)->isError());
-        $this->assertFalse($rentSystem->rentBike($second['userId'], self::SECOND_BIKE_NUMBER)->isError());
+        $this->returnBike($admin['userId'], self::SECOND_BIKE_NUMBER, self::STAND_NAME, force: true);
+        $this->rentBike($first['userId'], self::BIKE_NUMBER);
+        $this->rentBike($second['userId'], self::SECOND_BIKE_NUMBER);
 
         // Riders are processed by bike number, so the first warning is the one that fails.
         $container->get(DebugSmsSender::class)->failFor(self::USER_PHONE_NUMBER);

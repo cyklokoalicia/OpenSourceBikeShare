@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace BikeShare\Test\Integration;
 
+use BikeShare\Test\BikeSharingTestCase;
 use Monolog\Handler\TestHandler;
 use Monolog\Logger;
 use Monolog\Level;
 use Monolog\LogRecord;
-use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 
-abstract class BikeSharingKernelTestCase extends WebTestCase
+abstract class BikeSharingKernelTestCase extends BikeSharingTestCase
 {
     protected TestHandler $logHandler;
 

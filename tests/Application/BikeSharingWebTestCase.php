@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace BikeShare\Test\Application;
 
+use BikeShare\Test\BikeSharingTestCase;
 use Monolog\Logger;
 use Monolog\Level;
 use Monolog\LogRecord;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
-use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\BrowserKit\Cookie;
 use Symfony\Component\HttpFoundation\Request;
 
-abstract class BikeSharingWebTestCase extends WebTestCase
+abstract class BikeSharingWebTestCase extends BikeSharingTestCase
 {
     protected const SERVER_OPTIONS = [];
     protected const CONTAINER_REBOOT_DISABLED = false;
