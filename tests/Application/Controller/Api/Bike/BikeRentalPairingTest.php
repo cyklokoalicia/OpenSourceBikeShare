@@ -7,6 +7,7 @@ namespace BikeShare\Test\Application\Controller\Api\Bike;
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
 use BikeShare\Enum\Action;
+use BikeShare\Repository\BikeRepository;
 use BikeShare\Repository\HistoryRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\Clock\Test\ClockSensitiveTrait;
@@ -21,6 +22,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
     private const STAND_NAME = 'STAND1';
     private DbInterface $db;
     private int $userId;
+    private int $adminId;
     private int $initialHistoryId;
 
     protected function setUp(): void
@@ -29,7 +31,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $this->setEnvVar('WATCHES_NUMBER_TOO_MANY', '9999');
         parent::setUp();
         $this->db = $this->client->getContainer()->get(DbInterface::class);
-        $this->login(self::ADMIN_PHONE_NUMBER);
+        $this->adminId = $this->login(self::ADMIN_PHONE_NUMBER);
         $this->returnByApi(true);
         $this->initialHistoryId = (int)$this->db->query(
             'SELECT id FROM history WHERE bikeNum = :bikeNum ORDER BY id DESC LIMIT 1',
@@ -40,12 +42,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
 
     protected function tearDown(): void
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = NULL,
-             currentStand = (SELECT standId FROM stands WHERE standName = :standName)
-             WHERE bikeNum = :bikeNum',
-            ['standName' => self::STAND_NAME, 'bikeNum' => self::BIKE_NUMBER],
-        );
+        $this->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, force: true);
         $this->db->query(
             'DELETE FROM history WHERE bikeNum = :bikeNum AND id > :initialHistoryId',
             ['bikeNum' => self::BIKE_NUMBER, 'initialHistoryId' => $this->initialHistoryId],
@@ -172,10 +169,9 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
         $this->returnByApi();
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :userId, currentStand = NULL WHERE bikeNum = :bikeNum',
-            ['userId' => $this->userId, 'bikeNum' => self::BIKE_NUMBER],
-        );
+        // The rent system always records a rent, so the bike is assigned without it.
+        $this->client->getContainer()->get(BikeRepository::class)
+            ->assignToUser(self::BIKE_NUMBER, $this->userId, '1234');
         $this->revertBike();
         $rows = $this->history();
         self::assertSame(['RENT', 'RETURN', 'REVERT', 'RENT', 'RETURN'], array_column($rows, 'action'));
