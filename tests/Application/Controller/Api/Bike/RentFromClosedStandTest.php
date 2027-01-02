@@ -6,8 +6,6 @@ namespace BikeShare\Test\Application\Controller\Api\Bike;
 
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -89,9 +87,7 @@ class RentFromClosedStandTest extends BikeSharingWebTestCase
     {
         $container = $this->client->getContainer();
         $adminId = $container->get(UserProvider::class)->loadUserByIdentifier(self::ADMIN_PHONE_NUMBER)->getUserId();
-        $result = $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
-            ->returnBike($adminId, self::BIKE_NUMBER, $standName, '', true);
-        $this->assertFalse($result->isError());
+        $this->returnBike($adminId, self::BIKE_NUMBER, $standName, force: true);
     }
 
     private function rent(string $phoneNumber, string $uri): void

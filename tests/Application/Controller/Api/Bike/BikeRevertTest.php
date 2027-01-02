@@ -7,8 +7,6 @@ namespace BikeShare\Test\Application\Controller\Api\Bike;
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
 use BikeShare\Event\BikeRevertEvent;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\BikeRepository;
 use BikeShare\Repository\StandRepository;
 use BikeShare\Repository\UserRepository;
@@ -33,14 +31,7 @@ class BikeRevertTest extends BikeSharingWebTestCase
         $admin = $this->client->getContainer()->get(UserRepository::class)
             ->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
 
-        $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
-            ->returnBike(
-                $admin['userId'],
-                self::BIKE_NUMBER,
-                self::STAND_NAME,
-                '',
-                true
-            );
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, force: true);
     }
 
     public function testRevertCommand(): void
@@ -196,8 +187,7 @@ class BikeRevertTest extends BikeSharingWebTestCase
         );
         $admin = $userProvider->loadUserByIdentifier(self::ADMIN_PHONE_NUMBER);
 
-        $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
-            ->rentBike($user->getUserId(), self::BIKE_NUMBER);
+        $this->rentBike($user->getUserId(), self::BIKE_NUMBER);
         $container->get(DebugSmsSender::class)->failFor(self::USER_PHONE_NUMBER);
 
         $this->client->loginUser($admin);

@@ -6,9 +6,6 @@ namespace BikeShare\Test\Application\Controller\Api\Bike;
 
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
-use BikeShare\Rent\RentSystemInterface;
 use BikeShare\Repository\BikeRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\Clock\Test\ClockSensitiveTrait;
@@ -23,7 +20,6 @@ class BikeRentTimeTest extends BikeSharingWebTestCase
     private const STAND_NAME = 'STAND1';
 
     private DbInterface $db;
-    private RentSystemInterface $rentSystem;
     private int $adminId;
     private int $initialHistoryId;
 
@@ -34,18 +30,17 @@ class BikeRentTimeTest extends BikeSharingWebTestCase
         parent::setUp();
         $container = $this->client->getContainer();
         $this->db = $container->get(DbInterface::class);
-        $this->rentSystem = $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
         $this->initialHistoryId = (int)$this->db->query('SELECT MAX(id) AS id FROM history')->fetchAssoc()['id'];
 
         $admin = $container->get(UserProvider::class)->loadUserByIdentifier(self::ADMIN_PHONE_NUMBER);
         $this->adminId = $admin->getUserId();
-        $this->rentSystem->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, '', true);
+        $this->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, force: true);
         $this->client->loginUser($admin);
     }
 
     protected function tearDown(): void
     {
-        $this->rentSystem->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, '', true);
+        $this->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, force: true);
         $this->db->query('DELETE FROM history WHERE id > :id', ['id' => $this->initialHistoryId]);
 
         parent::tearDown();
@@ -54,13 +49,11 @@ class BikeRentTimeTest extends BikeSharingWebTestCase
     public function testForcedRentalShowsItsOwnTime(): void
     {
         static::mockTime('2001-03-04 05:06:00');
-        $this->assertFalse($this->rentSystem->rentBike($this->adminId, self::BIKE_NUMBER)->isError());
+        $this->rentBike($this->adminId, self::BIKE_NUMBER);
         static::mockTime('2001-03-04 05:16:00');
-        $this->assertFalse(
-            $this->rentSystem->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME)->isError()
-        );
+        $this->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME);
         static::mockTime('2001-07-08 09:10:00');
-        $this->assertFalse($this->rentSystem->rentBike($this->adminId, self::BIKE_NUMBER, true)->isError());
+        $this->rentBike($this->adminId, self::BIKE_NUMBER, force: true);
 
         $this->assertSame('08/07 09:10', $this->rentTimeInList());
         $this->assertSame('08/07 09:10', $this->rentTimeOfBike());

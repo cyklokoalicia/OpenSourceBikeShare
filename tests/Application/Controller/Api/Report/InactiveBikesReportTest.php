@@ -6,8 +6,6 @@ namespace BikeShare\Test\Application\Controller\Api\Report;
 
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\UserRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\Clock\Test\ClockSensitiveTrait;
@@ -108,17 +106,16 @@ class InactiveBikesReportTest extends BikeSharingWebTestCase
 
     private function simulateBikeActivity(int $bikeNumber, string $standName, string $lastReturnTime): void
     {
-        $rentSystem = $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
         $returnTime = new \DateTimeImmutable($lastReturnTime);
 
         static::mockTime($returnTime->sub(new \DateInterval('PT2M'))->format('Y-m-d H:i:s'));
-        $rentSystem->returnBike($this->adminUserId, $bikeNumber, $standName, '', true);
+        $this->returnBike($this->adminUserId, $bikeNumber, $standName, force: true);
 
         static::mockTime($returnTime->sub(new \DateInterval('PT1M'))->format('Y-m-d H:i:s'));
-        $rentSystem->rentBike($this->adminUserId, $bikeNumber, true);
+        $this->rentBike($this->adminUserId, $bikeNumber, force: true);
 
         static::mockTime($returnTime->format('Y-m-d H:i:s'));
-        $rentSystem->returnBike($this->adminUserId, $bikeNumber, $standName, '', true);
+        $this->returnBike($this->adminUserId, $bikeNumber, $standName, force: true);
     }
 
     private function findBikeReportRow(array $responseData, int $bikeNumber): ?array
@@ -136,9 +133,8 @@ class InactiveBikesReportTest extends BikeSharingWebTestCase
     {
         static::mockTime('2000-01-01 00:00:00');
 
-        $rentSystem = $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
         foreach ([self::BIKE_INACTIVE_SHORT, self::BIKE_INACTIVE_LONG, self::BIKE_ON_SERVICE_STAND] as $bikeNumber) {
-            $rentSystem->returnBike($this->adminUserId, $bikeNumber, self::SERVICE_STAND_NAME, '', true);
+            $this->returnBike($this->adminUserId, $bikeNumber, self::SERVICE_STAND_NAME, force: true);
         }
     }
 }

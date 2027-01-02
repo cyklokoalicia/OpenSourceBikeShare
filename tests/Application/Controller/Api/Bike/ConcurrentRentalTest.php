@@ -9,9 +9,6 @@ use BikeShare\Db\DbInterface;
 use BikeShare\Mail\MailSenderInterface;
 use BikeShare\Rent\BikeCodeGenerator\BikeCodeGenerator;
 use BikeShare\Rent\BikeCodeGenerator\BikeCodeGeneratorInterface;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
-use BikeShare\Rent\RentSystemInterface;
 use BikeShare\Repository\BikeRepository;
 use BikeShare\Repository\HistoryRepository;
 use BikeShare\Repository\StandRepository;
@@ -120,7 +117,7 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
     public function testADoubleReturnIsChargedOnce(): void
     {
         static::mockTime('-2 hours');
-        self::assertFalse($this->rentSystem()->rentBike(self::USER_ID, self::BIKE_NUMBER)->isError());
+        $this->rentBike(self::USER_ID, self::BIKE_NUMBER);
         static::mockTime(false);
         $history = $this->newHistory();
 
@@ -189,13 +186,7 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
 
     private function putOnStand(int $bikeNumber): void
     {
-        $result = $this->rentSystem()->returnBike(self::OTHER_USER_ID, $bikeNumber, self::STAND_NAME, '', true);
-        self::assertFalse($result->isError());
-    }
-
-    private function rentSystem(): RentSystemInterface
-    {
-        return $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
+        $this->returnBike(self::OTHER_USER_ID, $bikeNumber, self::STAND_NAME, force: true);
     }
 
     /**

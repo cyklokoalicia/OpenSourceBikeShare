@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace BikeShare\Test\Integration\Command;
 
 use BikeShare\Mail\MailSenderInterface;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\UserRepository;
 use BikeShare\SmsConnector\SmsConnectorInterface;
 use BikeShare\Test\Integration\BikeSharingKernelTestCase;
@@ -116,24 +114,22 @@ class InactiveStandBikesCheckCommandTest extends BikeSharingKernelTestCase
 
     private function simulateBikeActivity(int $bikeNumber, string $standName, string $lastReturnTime): void
     {
-        $rentSystem = self::getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
         $returnTime = new \DateTimeImmutable($lastReturnTime);
 
         static::mockTime($returnTime->sub(new \DateInterval('PT2M'))->format('Y-m-d H:i:s'));
-        $rentSystem->returnBike($this->adminUserId, $bikeNumber, $standName, '', true);
+        $this->returnBike($this->adminUserId, $bikeNumber, $standName, force: true);
 
         static::mockTime($returnTime->sub(new \DateInterval('PT1M'))->format('Y-m-d H:i:s'));
-        $rentSystem->rentBike($this->adminUserId, $bikeNumber, true);
+        $this->rentBike($this->adminUserId, $bikeNumber, force: true);
 
         static::mockTime($returnTime->format('Y-m-d H:i:s'));
-        $rentSystem->returnBike($this->adminUserId, $bikeNumber, $standName, '', true);
+        $this->returnBike($this->adminUserId, $bikeNumber, $standName, force: true);
     }
 
     private function parkTestBikesAtServiceStand(): void
     {
         static::mockTime('2000-01-01 00:00:00');
 
-        $rentSystem = self::getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
         $bikes = [
             self::BIKE_INACTIVE_SHORT,
             self::BIKE_INACTIVE_LONG,
@@ -142,7 +138,7 @@ class InactiveStandBikesCheckCommandTest extends BikeSharingKernelTestCase
             self::BIKE_ON_VIRTUAL_STAND,
         ];
         foreach ($bikes as $bikeNumber) {
-            $rentSystem->returnBike($this->adminUserId, $bikeNumber, self::SERVICE_STAND_NAME, '', true);
+            $this->returnBike($this->adminUserId, $bikeNumber, self::SERVICE_STAND_NAME, force: true);
         }
     }
 }

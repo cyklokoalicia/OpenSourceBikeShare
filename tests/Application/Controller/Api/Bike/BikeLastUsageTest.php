@@ -22,14 +22,12 @@ class BikeLastUsageTest extends BikeSharingWebTestCase
         $user = $this->client->getContainer()->get(UserProvider::class)->loadUserByIdentifier(self::ADMIN_PHONE_NUMBER);
         $this->client->loginUser($user);
 
-        $rentSystemFactory = $this->client->getContainer()
-            ->get(RentSystemFactory::class)
-            ->getRentSystem(RentSystemType::WEB);
-        $rentSystemFactory->returnBike($user->getUserId(), self::BIKE_NUMBER, self::STAND_NAME, '', true);
-        $rentSystemFactory->rentBike($user->getUserId(), self::BIKE_NUMBER);
-        $rentSystemFactory->returnBike($user->getUserId(), self::BIKE_NUMBER, self::STAND_NAME);
-        $rentSystemFactory->rentBike($user->getUserId(), self::BIKE_NUMBER);
-        $rentSystemFactory->revertBike($user->getUserId(), self::BIKE_NUMBER);
+        $this->returnBike($user->getUserId(), self::BIKE_NUMBER, self::STAND_NAME, force: true);
+        $this->rentBike($user->getUserId(), self::BIKE_NUMBER);
+        $this->returnBike($user->getUserId(), self::BIKE_NUMBER, self::STAND_NAME);
+        $this->rentBike($user->getUserId(), self::BIKE_NUMBER);
+        $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
+            ->revertBike($user->getUserId(), self::BIKE_NUMBER);
 
         $this->client->request(Request::METHOD_GET, '/api/v1/admin/bikes/' . self::BIKE_NUMBER . '/last-usage');
         $this->assertResponseIsSuccessful();
