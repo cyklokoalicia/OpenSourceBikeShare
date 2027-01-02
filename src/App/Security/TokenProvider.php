@@ -12,35 +12,27 @@ use Symfony\Component\Security\Core\Exception\TokenNotFoundException;
 
 class TokenProvider implements TokenProviderInterface
 {
-    private $tokens = [];
-
     public function __construct(private readonly DbInterface $db)
     {
     }
 
     public function loadTokenBySeries(string $series): PersistentTokenInterface
     {
-        if (!isset($this->tokens[$series])) {
-            $result = $this->db->query(
-                'SELECT * FROM remember_me_token WHERE series = :series',
-                ['series' => $series]
-            );
-            if ($result->rowCount() == 0) {
-                throw new TokenNotFoundException('No token found.');
-            }
-
-            $row = $result->fetchAssoc();
-
-            $this->tokens[$series] = new PersistentToken(
-                $row['class'],
-                $row['username'],
-                $row['series'],
-                $row['value'],
-                new \DateTime($row['lastUsed'])
-            );
+        $row = $this->db->query(
+            'SELECT * FROM remember_me_token WHERE series = :series',
+            ['series' => $series]
+        )->fetchAssoc();
+        if ($row === null) {
+            throw new TokenNotFoundException('No token found.');
         }
 
-        return $this->tokens[$series];
+        return new PersistentToken(
+            $row['class'],
+            $row['username'],
+            $row['series'],
+            $row['value'],
+            new \DateTime($row['lastUsed'])
+        );
     }
 
     /**
@@ -48,16 +40,14 @@ class TokenProvider implements TokenProviderInterface
      */
     public function updateToken(string $series, string $tokenValue, \DateTimeInterface $lastUsed): void
     {
-        $currentToken = $this->loadTokenBySeries($series);
-
-        $token = new PersistentToken(
-            $currentToken->getClass(),
-            $currentToken->getUserIdentifier(),
-            $series,
-            $tokenValue,
-            $lastUsed
+        $this->db->query(
+            'UPDATE remember_me_token SET value = :value, lastUsed = :lastUsed WHERE series = :series',
+            [
+                'value' => $tokenValue,
+                'lastUsed' => $lastUsed->format('Y-m-d H:i:s'),
+                'series' => $series,
+            ]
         );
-        $this->tokens[$series] = $token;
     }
 
     /**
@@ -69,8 +59,6 @@ class TokenProvider implements TokenProviderInterface
             'DELETE FROM remember_me_token WHERE series= :series',
             ['series' => $series]
         );
-
-        unset($this->tokens[$series]);
     }
 
     /**
@@ -89,7 +77,5 @@ class TokenProvider implements TokenProviderInterface
                 'lastUsed' => $token->getLastUsed()->format('Y-m-d H:i:s'),
             ]
         );
-
-        $this->tokens[$token->getSeries()] = $token;
     }
 }
