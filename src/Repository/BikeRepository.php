@@ -42,17 +42,21 @@ class BikeRepository
                      FROM history
                      WHERE bikeNum = :bikeNumber
                          AND userId = :userId
-                         AND action = :action
+                         AND action IN (:rentAction, :forceRentAction)
                      ORDER BY time DESC
                      LIMIT 1',
                     [
                         'bikeNumber' => $bike['bikeNum'],
                         'userId' => $bike['userId'],
-                        'action' => Action::RENT->value,
+                        'rentAction' => Action::RENT->value,
+                        'forceRentAction' => Action::FORCE_RENT->value,
                     ]
                 )->fetchAssoc();
 
-                $bike['rentTime'] = date('d/m H:i', strtotime((string) $historyInfo['time']));
+                // A concurrent rent assigns the bike before it writes the history row.
+                if ($historyInfo !== null) {
+                    $bike['rentTime'] = date('d/m H:i', strtotime((string) $historyInfo['time']));
+                }
             }
         }
 

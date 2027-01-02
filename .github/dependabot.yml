@@ -5,6 +5,24 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    groups:
+      symfony:
+        patterns:
+          - "symfony/*"
+      dev-tools:
+        patterns:
+          - "phpstan/*"
+          - "phpunit/*"
+          - "rector/*"
+          - "slevomat/*"
+          - "squizlabs/*"
+      other:
+        patterns:
+          - "*"
+    ignore:
+      # A new major version of Symfony is a separate task, not a routine update
+      - dependency-name: "symfony/*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

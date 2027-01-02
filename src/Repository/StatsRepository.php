@@ -39,19 +39,25 @@ class StatsRepository
             ],
         ];
 
-        $query = 'SELECT 
-                userId,
-                bikeNum,
-                time,
-                action,
-                parameter
-              FROM history
-              WHERE userId = :userId
-                AND bikeNum != 0
-                AND 
-                  ( action LIKE \'%RENT%\' OR action LIKE \'%RETURN%\' ) 
-                AND YEAR(time) = :year
-              ORDER BY time ASC';
+        $query = 'SELECT
+                h.id,
+                h.userId,
+                h.bikeNum,
+                h.time,
+                h.action,
+                h.parameter,
+                p.id AS pairedRentId,
+                p.userId AS pairedUserId,
+                p.time AS pairedTime,
+                p.parameter AS pairedParameter
+              FROM history h
+              LEFT JOIN history p ON p.id = h.pairActionId
+              WHERE h.userId = :userId
+                AND h.bikeNum != 0
+                AND
+                  ( h.action LIKE \'%RENT%\' OR h.action LIKE \'%RETURN%\' ) 
+                AND YEAR(h.time) = :year
+              ORDER BY h.time ASC, h.id ASC';
         $history = $this->db->query($query, ['userId' => $userId, 'year' => $year])->fetchAllAssoc();
 
         $rentHistory = [];
@@ -76,10 +82,25 @@ class StatsRepository
                 $stats['rent_period']['month'][$date->format('F')] =
                     ($stats['rent_period']['month'][$date->format('F')] ?? 0) + 1;
             } elseif ($item['action'] === Action::RETURN->value || $item['action'] === Action::FORCE_RETURN->value) {
+                $isPaired = $item['pairedRentId'] !== null;
+                // e.g. an admin's completion of the rental they took the bike over from: not this user's trip
+                if ($isPaired && (int)$item['pairedUserId'] !== $userId) {
+                    continue;
+                }
+
+                $openRent = $rentHistory[$item['bikeNum']] ?? null;
+                $rent = $isPaired
+                    ? [
+                        'id' => $item['pairedRentId'],
+                        'time' => $item['pairedTime'],
+                        'parameter' => $item['pairedParameter'],
+                    ]
+                    : $openRent;
+
                 $returnHistory[$item['bikeNum']] = $item;
                 $stats['return_station'][$item['parameter']] = ($stats['return_station'][$item['parameter']] ?? 0) + 1;
 
-                $startRent = new \DateTimeImmutable((string)($rentHistory[$item['bikeNum']]['time'] ?? $item['time']));
+                $startRent = new \DateTimeImmutable((string)($rent['time'] ?? $item['time']));
                 $endRent = new \DateTimeImmutable((string)$item['time']);
                 $rentDuration = $endRent->getTimestamp() - $startRent->getTimestamp();
                 if ($rentDuration > 3600 * 24 * 7) {
@@ -87,7 +108,7 @@ class StatsRepository
                         'Too long rental duration',
                         [
                             'rentDuration' => $rentDuration,
-                            'rentHistory' => $rentHistory[$item['bikeNum']],
+                            'rentHistory' => $rent,
                             'returnHistory' => $item
                         ]
                     );
@@ -96,12 +117,15 @@ class StatsRepository
                 $stats['total_rental_duration'] += $rentDuration;
                 $stats['longest_rental_duration'] = max($stats['longest_rental_duration'], $rentDuration);
                 $stats['shortest_rental_duration'] = min($stats['shortest_rental_duration'], $rentDuration);
-                if (!empty($rentHistory[$item['bikeNum']])) {
-                    $stats['return_station'][$rentHistory[$item['bikeNum']]['parameter']] =
-                        ($stats['return_station'][$rentHistory[$item['bikeNum']]['parameter']] ?? 0) + 1;
+                if (!empty($rent)) {
+                    $stats['return_station'][$rent['parameter']] =
+                        ($stats['return_station'][$rent['parameter']] ?? 0) + 1;
                 }
 
-                unset($rentHistory[$item['bikeNum']]);
+                // a later rental of the same bike stays open when this return closes an earlier one
+                if (!$isPaired || (int)($openRent['id'] ?? 0) === (int)$rent['id']) {
+                    unset($rentHistory[$item['bikeNum']]);
+                }
             } elseif ($item['action'] === Action::REVERT->value) {
                 unset($rentHistory[$item['bikeNum']]);
                 unset($returnHistory[$item['bikeNum']]);
