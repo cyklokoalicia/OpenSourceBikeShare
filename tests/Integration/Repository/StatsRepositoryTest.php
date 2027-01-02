@@ -8,9 +8,12 @@ use BikeShare\Db\DbInterface;
 use BikeShare\Enum\Action;
 use BikeShare\Repository\StatsRepository;
 use BikeShare\Test\Integration\BikeSharingKernelTestCase;
+use Symfony\Component\Clock\Test\ClockSensitiveTrait;
 
 class StatsRepositoryTest extends BikeSharingKernelTestCase
 {
+    use ClockSensitiveTrait;
+
     private const HOLDER_ID = 999001;
     private const RIDER_ID = 999002;
     private const BIKE_NUMBER = 999999;
@@ -75,6 +78,17 @@ class StatsRepositoryTest extends BikeSharingKernelTestCase
         $this->assertSame(1, $stats['rental_count']);
         $this->assertSame(600, $stats['total_rental_duration']);
         $this->assertSame(1, $stats['return_station']['2']);
+    }
+
+    public function testTheCurrentYearIsTakenFromTheClock(): void
+    {
+        static::mockTime(self::YEAR . '-12-31 23:00:00');
+        $stats = self::getContainer()->get(StatsRepository::class);
+
+        $this->assertSame(0, $stats->getUserStatsForYear(self::HOLDER_ID, self::YEAR)['rental_count']);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $stats->getUserStatsForYear(self::HOLDER_ID, self::YEAR + 1);
     }
 
     /** @return array<string, mixed> */
