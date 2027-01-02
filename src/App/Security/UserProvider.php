@@ -42,16 +42,30 @@ class UserProvider implements UserProviderInterface, PasswordUpgraderInterface
             throw new UserNotFoundException(sprintf('Unknown user %s', $identifier));
         }
 
+        return $this->loadUserWhere('number', $identifier);
+    }
+
+    /**
+     * @throws UserNotFoundException if the user is not found
+     */
+    public function loadUserById(int $userId): User
+    {
+        return $this->loadUserWhere('userId', $userId);
+    }
+
+    /**
+     * @param 'number'|'userId' $column
+     */
+    private function loadUserWhere(string $column, int|string $value): User
+    {
         $result = $this->db->query(
             'SELECT userId, number, mail, password, city, userName, privileges, isNumberConfirmed, registrationDate
-             FROM users 
-             WHERE number = :identifier',
-            [
-                'identifier' => $identifier
-            ]
+             FROM users
+             WHERE ' . $column . ' = :value',
+            ['value' => $value]
         );
         if ($result->rowCount() == 0) {
-            throw new UserNotFoundException(sprintf('Unknown user %s', $identifier));
+            throw new UserNotFoundException(sprintf('Unknown user %s', $value));
         }
 
         $row = $result->fetchAssoc();
@@ -106,25 +120,21 @@ class UserProvider implements UserProviderInterface, PasswordUpgraderInterface
      */
     public function upgradePassword(PasswordAuthenticatedUserInterface $user, string $newHashedPassword): void
     {
+        if (!$user instanceof User) {
+            throw new UnsupportedUserException(sprintf('Invalid user class "%s".', $user::class));
+        }
+
+        // By id: users.number is not unique, so matching on it would overwrite other accounts too.
         $this->db->query(
-            'UPDATE users SET password = :newHashedPassword WHERE number = :number',
+            'UPDATE users SET password = :newHashedPassword WHERE userId = :userId',
             [
                 'newHashedPassword' => $newHashedPassword,
-                'number' => $user->getNumber()
+                'userId' => $user->getUserId()
             ]
         );
 
-        $user = new User(
-            $user->getUserId(),
-            $user->getNumber(),
-            $user->getEmail(),
-            $newHashedPassword,
-            $user->getCity(),
-            $user->getUsername(),
-            $user->getPrivileges(),
-            $user->isNumberConfirmed(),
-            $user->getRegistrationDate(),
-        );
+        // On the given object: it is the one that goes into the session, and a stale hash there logs the user out.
+        $user->setPassword($newHashedPassword);
     }
 
     public function addUser(

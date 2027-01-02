@@ -6,6 +6,7 @@ namespace BikeShare\Controller\Api\V1;
 
 use BikeShare\App\Security\EmailUnconfirmedException;
 use BikeShare\App\Security\JwtTokenService;
+use BikeShare\App\Security\LoginRateLimiter;
 use BikeShare\App\Security\UserConfirmedEmailChecker;
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Form\RegistrationFormType;
@@ -22,6 +23,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 use Symfony\Component\Security\Core\Exception\UserNotFoundException;
 use Symfony\Component\Security\Core\User\UserInterface;
+use Symfony\Component\Security\Http\SecurityRequestAttributes;
 
 class AuthController extends AbstractController
 {
@@ -36,6 +38,7 @@ class AuthController extends AbstractController
         private readonly UserRegistration $userRegistration,
         private readonly PhonePurifierInterface $phonePurifier,
         private readonly MessengerChatsProvider $messengerChatsProvider,
+        private readonly LoginRateLimiter $loginRateLimiter,
         private readonly bool $isSmsSystemEnabled = false,
     ) {
     }
@@ -120,15 +123,31 @@ class AuthController extends AbstractController
             return $this->json(['detail' => 'number and password are required'], Response::HTTP_BAD_REQUEST);
         }
 
+        // The limiter of the web form, run as LoginThrottlingListener runs it there, with two differences:
+        // - a refused attempt on the web form still uses up the address limit, a refused one here takes nothing;
+        // - a right password with an unconfirmed e-mail is a failure on the web form, here it resets the number limit.
+        $request->attributes->set(SecurityRequestAttributes::LAST_USERNAME, $number);
+        $limit = $this->loginRateLimiter->peek($request);
+        // peek() takes no token, so it stays accepted even when none are left.
+        if (!$limit->isAccepted() || $limit->getRemainingTokens() === 0) {
+            return $this->json(
+                ['detail' => 'Too many failed login attempts, please try again later.'],
+                Response::HTTP_TOO_MANY_REQUESTS,
+                ['Retry-After' => max(1, $limit->getRetryAfter()->getTimestamp() - time())]
+            );
+        }
+
         try {
             $user = $this->userProvider->loadUserByIdentifier($number);
         } catch (UserNotFoundException) {
-            return $this->json(['detail' => 'Invalid credentials'], Response::HTTP_UNAUTHORIZED);
+            return $this->rejectCredentials($request);
         }
 
         if (!$this->passwordHasher->isPasswordValid($user, $password)) {
-            return $this->json(['detail' => 'Invalid credentials'], Response::HTTP_UNAUTHORIZED);
+            return $this->rejectCredentials($request);
         }
+
+        $this->loginRateLimiter->reset($request);
 
         $confirmationError = $this->checkUserCanAuthenticate($user);
         if ($confirmationError !== null) {
@@ -255,6 +274,13 @@ class AuthController extends AbstractController
         }
 
         return $this->json(['message' => 'Logged out']);
+    }
+
+    private function rejectCredentials(Request $request): Response
+    {
+        $this->loginRateLimiter->consume($request);
+
+        return $this->json(['detail' => 'Invalid credentials'], Response::HTTP_UNAUTHORIZED);
     }
 
     private function generateFamilyId(): string
