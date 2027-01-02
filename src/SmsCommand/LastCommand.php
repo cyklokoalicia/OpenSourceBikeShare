@@ -36,7 +36,7 @@ class LastCommand extends AbstractCommand implements SmsCommandInterface
                 continue;
             }
 
-            if (!is_null($standName = $row['standName'])) {
+            if (!is_null($standName = $row['standName'] ?? null)) {
                 if ($row['action'] == Action::REVERT->value) {
                     $historyParts[] = '*';
                 }
