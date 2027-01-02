@@ -139,7 +139,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
     {
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->revertBike();
+        $this->revertByApi();
         $this->login(self::USER_PHONE_NUMBER);
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
@@ -157,7 +157,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $this->login(self::ADMIN_PHONE_NUMBER);
         $this->client->request('POST', '/api/v1/admin/rentals/force', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->revertBike();
+        $this->revertByApi();
         $rows = $this->history();
         self::assertSame(['FORCERENT', 'REVERT', 'RENT', 'RETURN'], array_column($rows, 'action'));
         self::assertSame([null, $rows[0]['id'], null, null], array_column($rows, 'pairActionId'));
@@ -172,13 +172,13 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         // The rent system always records a rent, so the bike is assigned without it.
         $this->client->getContainer()->get(BikeRepository::class)
             ->assignToUser(self::BIKE_NUMBER, $this->userId, '1234');
-        $this->revertBike();
+        $this->revertByApi();
         $rows = $this->history();
         self::assertSame(['RENT', 'RETURN', 'REVERT', 'RENT', 'RETURN'], array_column($rows, 'action'));
         self::assertNull($rows[2]['pairActionId']);
     }
 
-    private function revertBike(): void
+    private function revertByApi(): void
     {
         $this->login(self::ADMIN_PHONE_NUMBER);
         $this->client->request('POST', '/api/v1/admin/reverts', ['bikeNumber' => self::BIKE_NUMBER]);
