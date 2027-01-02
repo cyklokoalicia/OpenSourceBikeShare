@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace BikeShare\Test\Application\Controller\SmsRequestController;
 
 use BikeShare\Mail\MailSenderInterface;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\BikeRepository;
 use BikeShare\Repository\UserRepository;
 use BikeShare\Sms\DebugSmsSender;
@@ -32,12 +30,10 @@ class ReturnWithNoteNotificationTest extends BikeSharingWebTestCase
         $container = $this->client->getContainer();
         $userRepository = $container->get(UserRepository::class);
         $admin = $userRepository->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
-        $rentSystem = $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::SMS);
-        $rentSystem->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, '', true);
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, force: true);
 
         $user = $userRepository->findItemByPhoneNumber(self::USER_PHONE_NUMBER);
-        $rent = $rentSystem->rentBike($user['userId'], self::BIKE_NUMBER);
-        $this->assertFalse($rent->isError(), 'Setup rent failed: ' . $rent->getCode());
+        $this->rentBike($user['userId'], self::BIKE_NUMBER);
 
         $container->get(DebugSmsSender::class)->reset();
         $container->get(MailSenderInterface::class)->reset();
@@ -47,8 +43,7 @@ class ReturnWithNoteNotificationTest extends BikeSharingWebTestCase
     {
         $container = $this->client->getContainer();
         $admin = $container->get(UserRepository::class)->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
-        $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::SMS)
-            ->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, '', true);
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, force: true);
 
         parent::tearDown();
     }

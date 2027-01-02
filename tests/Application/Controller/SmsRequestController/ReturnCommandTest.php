@@ -6,8 +6,6 @@ namespace BikeShare\Test\Application\Controller\SmsRequestController;
 
 use BikeShare\Db\DbInterface;
 use BikeShare\Event\BikeReturnEvent;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\BikeRepository;
 use BikeShare\Repository\StandRepository;
 use BikeShare\Repository\UserRepository;
@@ -32,23 +30,12 @@ class ReturnCommandTest extends BikeSharingWebTestCase
             ->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
 
         #force return bike by admin
-        $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::SMS)
-            ->returnBike(
-                $admin['userId'],
-                self::BIKE_NUMBER,
-                self::STAND_NAME,
-                '',
-                true
-            );
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, force: true);
 
         #rent bike by user
         $user = $this->client->getContainer()->get(UserRepository::class)
             ->findItemByPhoneNumber(self::USER_PHONE_NUMBER);
-        $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::SMS)
-            ->rentBike(
-                $user['userId'],
-                self::BIKE_NUMBER,
-            );
+        $this->rentBike($user['userId'], self::BIKE_NUMBER);
 
         // Drop any setup-noise from the recording SMS sender so the test sees only what RETURN produces.
         $this->client->getContainer()->get(DebugSmsSender::class)->reset();
