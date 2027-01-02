@@ -6,8 +6,6 @@ namespace BikeShare\Test\Application\Controller\SmsRequestController;
 
 use BikeShare\Db\DbInterface;
 use BikeShare\Event\BikeRentEvent;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\BikeRepository;
 use BikeShare\Repository\UserRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
@@ -29,14 +27,7 @@ class RentCommandTest extends BikeSharingWebTestCase
         $admin = $this->client->getContainer()->get(UserRepository::class)
             ->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
 
-        $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::SMS)
-            ->returnBike(
-                $admin['userId'],
-                self::BIKE_NUMBER,
-                self::STAND_NAME,
-                '',
-                true
-            );
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, force: true);
 
         // Drop any setup-noise from the recording SMS sender so the test sees only what RENT produces.
         $this->client->getContainer()->get(DebugSmsSender::class)->reset();
@@ -46,14 +37,7 @@ class RentCommandTest extends BikeSharingWebTestCase
     {
         $admin = $this->client->getContainer()->get(UserRepository::class)
             ->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
-        $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::SMS)
-            ->returnBike(
-                $admin['userId'],
-                self::BIKE_NUMBER,
-                self::STAND_NAME,
-                '',
-                true
-            );
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, force: true);
 
         parent::tearDown();
     }

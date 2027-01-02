@@ -4,13 +4,11 @@ declare(strict_types=1);
 
 namespace BikeShare\Test\Integration\EventListener;
 
-use BikeShare\Rent\Enum\RentSystemType;
 use PHPUnit\Framework\Attributes\DataProvider;
 use BikeShare\Credit\CreditSystemInterface;
 use BikeShare\Db\DbInterface;
 use BikeShare\Enum\Action;
 use BikeShare\Enum\CreditChangeType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\StandRepository;
 use BikeShare\Repository\UserRepository;
 use BikeShare\Test\Integration\BikeSharingKernelTestCase;
@@ -47,8 +45,7 @@ class LongStandBonusEventListenerFunctionalTest extends BikeSharingKernelTestCas
 
         $admin = self::getContainer()->get(UserRepository::class)
             ->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
-        self::getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
-            ->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND1_NAME, '', true);
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND1_NAME, force: true);
 
         $_ENV = $this->originalEnv;
         parent::tearDown();
@@ -71,7 +68,6 @@ class LongStandBonusEventListenerFunctionalTest extends BikeSharingKernelTestCas
         $userRepository = self::getContainer()->get(UserRepository::class);
         $standRepository = self::getContainer()->get(StandRepository::class);
         $creditSystem = self::getContainer()->get(CreditSystemInterface::class);
-        $rentSystem = self::getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
 
         $user = $userRepository->findItemByPhoneNumber(self::USER_PHONE_NUMBER);
         $admin = $userRepository->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
@@ -97,10 +93,10 @@ class LongStandBonusEventListenerFunctionalTest extends BikeSharingKernelTestCas
         $initialCredit = $creditSystem->getUserCredit($user['userId']);
 
         // Rent bike from STAND1
-        $rentSystem->rentBike($user['userId'], self::BIKE_NUMBER);
+        $this->rentBike($user['userId'], self::BIKE_NUMBER);
 
         // Return bike to returnStandName
-        $rentSystem->returnBike($user['userId'], self::BIKE_NUMBER, $returnStandName);
+        $this->returnBike($user['userId'], self::BIKE_NUMBER, $returnStandName);
 
         $finalCredit = $creditSystem->getUserCredit($user['userId']);
         $this->assertSame(

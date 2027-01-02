@@ -6,8 +6,6 @@ namespace BikeShare\Test\Application\Controller\SmsRequestController;
 
 use BikeShare\Db\DbInterface;
 use BikeShare\Event\BikeRevertEvent;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\BikeRepository;
 use BikeShare\Repository\StandRepository;
 use BikeShare\Repository\UserRepository;
@@ -32,14 +30,7 @@ class RevertCommandTest extends BikeSharingWebTestCase
         $admin = $this->client->getContainer()->get(UserRepository::class)
             ->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
 
-        $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::SMS)
-            ->returnBike(
-                $admin['userId'],
-                self::BIKE_NUMBER,
-                self::STAND_NAME,
-                '',
-                true
-            );
+        $this->returnBike($admin['userId'], self::BIKE_NUMBER, self::STAND_NAME, force: true);
     }
 
     public function testRevertCommand(): void

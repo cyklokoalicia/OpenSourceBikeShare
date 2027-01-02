@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BikeShare\Test\Integration;
 
+use BikeShare\Test\RentsBikesTrait;
 use Monolog\Handler\TestHandler;
 use Monolog\Logger;
 use Monolog\Level;
@@ -12,6 +13,8 @@ use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 
 abstract class BikeSharingKernelTestCase extends WebTestCase
 {
+    use RentsBikesTrait;
+
     protected TestHandler $logHandler;
 
     /** @var array<array{level:int, pattern:string|callable, context:array<string, mixed>}> */

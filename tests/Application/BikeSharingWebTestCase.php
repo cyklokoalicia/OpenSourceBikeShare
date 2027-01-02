@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BikeShare\Test\Application;
 
+use BikeShare\Test\RentsBikesTrait;
 use Monolog\Logger;
 use Monolog\Level;
 use Monolog\LogRecord;
@@ -14,6 +15,8 @@ use Symfony\Component\HttpFoundation\Request;
 
 abstract class BikeSharingWebTestCase extends WebTestCase
 {
+    use RentsBikesTrait;
+
     protected const SERVER_OPTIONS = [];
     protected const CONTAINER_REBOOT_DISABLED = false;
 

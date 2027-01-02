@@ -6,8 +6,6 @@ namespace BikeShare\Test\Application\Controller\Api\Bike;
 
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
-use BikeShare\Rent\Enum\RentSystemType;
-use BikeShare\Rent\RentSystemFactory;
 use BikeShare\Repository\StandRepository;
 use BikeShare\Repository\UserRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
@@ -47,8 +45,7 @@ class ForceStackRentTest extends BikeSharingWebTestCase
     {
         $container = $this->client->getContainer();
         $admin = $container->get(UserRepository::class)->findItemByPhoneNumber(self::ADMIN_PHONE_NUMBER);
-        $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
-            ->returnBike($admin['userId'], self::STACK_TOP_BIKE, self::STAND_NAME, '', true);
+        $this->returnBike($admin['userId'], self::STACK_TOP_BIKE, self::STAND_NAME, force: true);
         $standRepository = $container->get(StandRepository::class);
         $stand = $standRepository->findItemByName(self::STAND_NAME);
         $this->assertSame(self::STACK_TOP_BIKE, $standRepository->findLastReturnedBikeOnStand((int)$stand['standId']));
@@ -88,8 +85,7 @@ class ForceStackRentTest extends BikeSharingWebTestCase
     private function restoreFreshStand(int $adminUserId): void
     {
         $container = $this->client->getContainer();
-        $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB)
-            ->returnBike($adminUserId, self::FRESH_STAND_BIKE, self::FRESH_STAND_NAME, '', true);
+        $this->returnBike($adminUserId, self::FRESH_STAND_BIKE, self::FRESH_STAND_NAME, force: true);
         $container->get(DbInterface::class)->query(
             'DELETE FROM history WHERE bikeNum = :bikeNumber',
             ['bikeNumber' => self::FRESH_STAND_BIKE]

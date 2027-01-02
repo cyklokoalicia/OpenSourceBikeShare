@@ -7,6 +7,7 @@ namespace BikeShare\Test\Application\Controller\Api\Bike;
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
 use BikeShare\Enum\Action;
+use BikeShare\Repository\BikeRepository;
 use BikeShare\Repository\HistoryRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\Clock\Test\ClockSensitiveTrait;
@@ -21,6 +22,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
     private const STAND_NAME = 'STAND1';
     private DbInterface $db;
     private int $userId;
+    private int $adminId;
     private int $initialHistoryId;
 
     protected function setUp(): void
@@ -29,8 +31,8 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $this->setEnvVar('WATCHES_NUMBER_TOO_MANY', '9999');
         parent::setUp();
         $this->db = $this->client->getContainer()->get(DbInterface::class);
-        $this->login(self::ADMIN_PHONE_NUMBER);
-        $this->returnBike(true);
+        $this->adminId = $this->login(self::ADMIN_PHONE_NUMBER);
+        $this->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, force: true);
         $this->initialHistoryId = (int)$this->db->query(
             'SELECT id FROM history WHERE bikeNum = :bikeNum ORDER BY id DESC LIMIT 1',
             ['bikeNum' => self::BIKE_NUMBER],
@@ -40,12 +42,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
 
     protected function tearDown(): void
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = NULL,
-             currentStand = (SELECT standId FROM stands WHERE standName = :standName)
-             WHERE bikeNum = :bikeNum',
-            ['standName' => self::STAND_NAME, 'bikeNum' => self::BIKE_NUMBER],
-        );
+        $this->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, force: true);
         $this->db->query(
             'DELETE FROM history WHERE bikeNum = :bikeNum AND id > :initialHistoryId',
             ['bikeNum' => self::BIKE_NUMBER, 'initialHistoryId' => $this->initialHistoryId],
@@ -61,7 +58,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
             self::assertResponseIsSuccessful();
             $start = $this->history()[$cycle * 2];
             $rentIds[] = $start['id'];
-            $this->returnBike();
+            $this->returnByApi();
             self::assertSame($start, $this->history()[$cycle * 2]);
         }
         $rows = $this->history();
@@ -76,8 +73,8 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         self::assertResponseIsSuccessful();
         $start = $this->history()[0];
         $adminId = $this->login(self::ADMIN_PHONE_NUMBER);
-        $this->returnBike(true);
-        $this->returnBike(true);
+        $this->returnByApi(true);
+        $this->returnByApi(true);
         $rows = $this->history();
         self::assertSame($start, $rows[0]);
         self::assertSame(['RENT', 'FORCERETURN', 'FORCERETURN'], array_column($rows, 'action'));
@@ -91,7 +88,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $this->login(self::ADMIN_PHONE_NUMBER);
         $this->client->request('POST', '/api/v1/admin/rentals/force', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->returnBike();
+        $this->returnByApi();
         $rows = $this->history();
         self::assertSame(['FORCERENT', 'RETURN'], array_column($rows, 'action'));
         self::assertSame([null, $rows[0]['id']], array_column($rows, 'pairActionId'));
@@ -100,7 +97,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
     public function testForceReturnOfParkedBikeDoesNotInventAStart(): void
     {
         $this->login(self::ADMIN_PHONE_NUMBER);
-        $this->returnBike(true);
+        $this->returnByApi(true);
         $rows = $this->history();
         self::assertSame(['FORCERETURN'], array_column($rows, 'action'));
         self::assertNull($rows[0]['pairActionId']);
@@ -118,7 +115,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $repository = $this->client->getContainer()->get(HistoryRepository::class);
         $repository->addItem($adminId, self::BIKE_NUMBER, Action::FORCE_RETURN, '1', (int)$old['id']);
         self::assertSame((int)$current['id'], $repository->findCurrentRentId(self::BIKE_NUMBER, $adminId));
-        $this->returnBike();
+        $this->returnByApi();
         self::assertSame($current['id'], $this->history()[3]['pairActionId']);
     }
 
@@ -142,11 +139,11 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
     {
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->revertBike();
+        $this->revertByApi();
         $this->login(self::USER_PHONE_NUMBER);
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->returnBike();
+        $this->returnByApi();
         $rows = $this->history();
         self::assertSame(['RENT', 'REVERT', 'RENT', 'RETURN', 'RENT', 'RETURN'], array_column($rows, 'action'));
         self::assertSame(
@@ -160,7 +157,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         $this->login(self::ADMIN_PHONE_NUMBER);
         $this->client->request('POST', '/api/v1/admin/rentals/force', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->revertBike();
+        $this->revertByApi();
         $rows = $this->history();
         self::assertSame(['FORCERENT', 'REVERT', 'RENT', 'RETURN'], array_column($rows, 'action'));
         self::assertSame([null, $rows[0]['id'], null, null], array_column($rows, 'pairActionId'));
@@ -171,18 +168,17 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         // A completed rental gives the revert a lock code, but it must not be linked again.
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
         self::assertResponseIsSuccessful();
-        $this->returnBike();
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :userId, currentStand = NULL WHERE bikeNum = :bikeNum',
-            ['userId' => $this->userId, 'bikeNum' => self::BIKE_NUMBER],
-        );
-        $this->revertBike();
+        $this->returnByApi();
+        // The rent system always records a rent, so the bike is assigned without it.
+        $this->client->getContainer()->get(BikeRepository::class)
+            ->assignToUser(self::BIKE_NUMBER, $this->userId, '1234');
+        $this->revertByApi();
         $rows = $this->history();
         self::assertSame(['RENT', 'RETURN', 'REVERT', 'RENT', 'RETURN'], array_column($rows, 'action'));
         self::assertNull($rows[2]['pairActionId']);
     }
 
-    private function revertBike(): void
+    private function revertByApi(): void
     {
         $this->login(self::ADMIN_PHONE_NUMBER);
         $this->client->request('POST', '/api/v1/admin/reverts', ['bikeNumber' => self::BIKE_NUMBER]);
@@ -191,7 +187,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         self::assertSame('bike.revert.success', $response['data']['code']);
     }
 
-    private function returnBike(bool $force = false): void
+    private function returnByApi(bool $force = false): void
     {
         $this->client->request('POST', $force ? '/api/v1/admin/returns/force' : '/api/v1/returns', [
             'bikeNumber' => self::BIKE_NUMBER, 'standName' => self::STAND_NAME,
