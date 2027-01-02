@@ -9,17 +9,25 @@ use BikeShare\Db\DbInterface;
 use BikeShare\Mail\MailSenderInterface;
 use BikeShare\Rent\BikeCodeGenerator\BikeCodeGenerator;
 use BikeShare\Rent\BikeCodeGenerator\BikeCodeGeneratorInterface;
+use BikeShare\Rent\Enum\RentSystemType;
+use BikeShare\Rent\RentSystemFactory;
+use BikeShare\Rent\RentSystemInterface;
+use BikeShare\Repository\BikeRepository;
 use BikeShare\Repository\HistoryRepository;
 use BikeShare\Repository\StandRepository;
 use BikeShare\Sms\DebugSmsSender;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
 use Symfony\Component\Clock\NativeClock;
+use Symfony\Component\Clock\Test\ClockSensitiveTrait;
+use Symfony\Component\DependencyInjection\ContainerInterface;
 
 /**
  * The competing request is injected into a service that runs between the check of the bike and the write.
  */
 class ConcurrentRentalTest extends BikeSharingWebTestCase
 {
+    use ClockSensitiveTrait;
+
     private const BIKE_NUMBER = 8;
     private const STACK_TOP_BIKE = 9;
     private const USER_PHONE_NUMBER = '421951111111';
@@ -30,7 +38,6 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
     private const NOTE = 'Note sent with the second return';
 
     private DbInterface $db;
-    private array $originalBike;
     private ?array $originalCredit;
     private int $initialHistoryId;
 
@@ -42,27 +49,21 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
         parent::setUp();
         $this->db = $this->client->getContainer()->get(DbInterface::class);
 
-        $this->originalBike = $this->bike();
         $this->originalCredit = $this->db->query(
             'SELECT credit FROM credit WHERE userId = :userId',
             ['userId' => self::USER_ID],
         )->fetchAssoc();
-        $this->initialHistoryId = (int)$this->db->query('SELECT MAX(id) AS id FROM history')->fetchAssoc()['id'];
-
         $this->db->query(
             'REPLACE INTO credit (userId, credit) VALUES (:userId, 100)',
             ['userId' => self::USER_ID],
         );
-        $this->db->query(
-            'UPDATE bikes SET currentUser = NULL, currentStand = :standId, currentCode = 1111
-             WHERE bikeNum = :bikeNum',
-            ['standId' => self::STAND_ID, 'bikeNum' => self::BIKE_NUMBER],
-        );
+        $this->putOnStand(self::BIKE_NUMBER);
+        $this->initialHistoryId = (int)$this->db->query('SELECT MAX(id) AS id FROM history')->fetchAssoc()['id'];
     }
 
     protected function tearDown(): void
     {
-        $this->restoreBike(self::BIKE_NUMBER, $this->originalBike);
+        $this->putOnStand(self::BIKE_NUMBER);
         $this->db->query('DELETE FROM credit WHERE userId = :userId', ['userId' => self::USER_ID]);
         if ($this->originalCredit !== null) {
             $this->db->query(
@@ -102,52 +103,39 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
     public function testALostRentIsNotReportedAsAStackViolation(): void
     {
         $this->setEnvVar('WATCHES_STACK', '1');
-        $originalTopBike = $this->bike(self::STACK_TOP_BIKE);
-        try {
-            $this->putOnTopOfTheStack(self::STACK_TOP_BIKE);
+        $this->putOnStand(self::STACK_TOP_BIKE);
+        self::assertSame(
+            self::STACK_TOP_BIKE,
+            $this->client->getContainer()->get(StandRepository::class)->findLastReturnedBikeOnStand(self::STAND_ID),
+        );
 
-            $this->rentWhileAssigning(self::OTHER_USER_ID, '4321');
+        $this->rentWhileAssigning(self::OTHER_USER_ID, '4321');
 
-            self::assertResponseStatusCodeSame(409);
-            $container = $this->client->getContainer();
-            self::assertSame([], $container->get(MailSenderInterface::class)->getSentMessages());
-            self::assertSame([], $container->get(DebugSmsSender::class)->getSentMessages());
-        } finally {
-            $this->restoreBike(self::STACK_TOP_BIKE, $originalTopBike);
-        }
+        self::assertResponseStatusCodeSame(409);
+        $container = $this->client->getContainer();
+        self::assertSame([], $container->get(MailSenderInterface::class)->getSentMessages());
+        self::assertSame([], $container->get(DebugSmsSender::class)->getSentMessages());
     }
 
     public function testADoubleReturnIsChargedOnce(): void
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :userId, currentStand = NULL WHERE bikeNum = :bikeNum',
-            ['userId' => self::USER_ID, 'bikeNum' => self::BIKE_NUMBER],
-        );
-        $this->db->query(
-            "INSERT INTO history (userId, bikeNum, action, parameter, time)
-             VALUES (:userId, :bikeNum, 'RENT', '1111', :time)",
-            [
-                'userId' => self::USER_ID,
-                'bikeNum' => self::BIKE_NUMBER,
-                'time' => (new \DateTimeImmutable('-2 hours'))->format('Y-m-d H:i:s'),
-            ],
-        );
+        static::mockTime('-2 hours');
+        self::assertFalse($this->rentSystem()->rentBike(self::USER_ID, self::BIKE_NUMBER)->isError());
+        static::mockTime(false);
         $history = $this->newHistory();
 
-        $this->client->getContainer()->set(
+        $container = $this->freshContainer();
+        $container->set(
             HistoryRepository::class,
-            new class ($this->db, new NativeClock()) extends HistoryRepository {
-                public function __construct(private readonly DbInterface $connection, NativeClock $clock)
+            new class ($this->db, $container->get(BikeRepository::class)) extends HistoryRepository {
+                public function __construct(DbInterface $db, private readonly BikeRepository $bikeRepository)
                 {
-                    parent::__construct($connection, $clock);
+                    parent::__construct($db, new NativeClock());
                 }
 
                 public function findCurrentRentId(int $bikeNum, int $userId): ?int
                 {
-                    $this->connection->query(
-                        'UPDATE bikes SET currentUser = NULL, currentStand = 2 WHERE bikeNum = :bikeNum',
-                        ['bikeNum' => $bikeNum],
-                    );
+                    $this->bikeRepository->returnToStand($bikeNum, 2, $userId);
 
                     return parent::findCurrentRentId($bikeNum, $userId);
                 }
@@ -174,11 +162,13 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
 
     private function rentWhileAssigning(int $winnerId, string $winnerCode): void
     {
-        $this->client->getContainer()->set(
+        $container = $this->freshContainer();
+        $bikes = $container->get(BikeRepository::class);
+        $container->set(
             BikeCodeGenerator::class,
-            new class ($this->db, self::BIKE_NUMBER, $winnerId, $winnerCode) implements BikeCodeGeneratorInterface {
+            new class ($bikes, self::BIKE_NUMBER, $winnerId, $winnerCode) implements BikeCodeGeneratorInterface {
                 public function __construct(
-                    private readonly DbInterface $db,
+                    private readonly BikeRepository $bikes,
                     private readonly int $bikeNum,
                     private readonly int $winnerId,
                     private readonly string $winnerCode,
@@ -187,11 +177,7 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
 
                 public function generate(): string
                 {
-                    $this->db->query(
-                        'UPDATE bikes SET currentUser = :userId, currentCode = :code, currentStand = NULL
-                         WHERE bikeNum = :bikeNum',
-                        ['userId' => $this->winnerId, 'code' => $this->winnerCode, 'bikeNum' => $this->bikeNum],
-                    );
+                    $this->bikes->assignToUser($this->bikeNum, $this->winnerId, $this->winnerCode, true);
 
                     return '1234';
                 }
@@ -201,35 +187,26 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
         $this->client->request('POST', '/api/v1/rentals', ['bikeNumber' => self::BIKE_NUMBER]);
     }
 
-    private function putOnTopOfTheStack(int $bikeNumber): void
+    private function putOnStand(int $bikeNumber): void
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = NULL, currentStand = :standId WHERE bikeNum = :bikeNum',
-            ['standId' => self::STAND_ID, 'bikeNum' => $bikeNumber],
-        );
-        $this->db->query(
-            "INSERT INTO history (userId, bikeNum, action, parameter, time)
-             VALUES (:userId, :bikeNum, 'FORCERETURN', :standId, :time)",
-            [
-                'userId' => self::OTHER_USER_ID,
-                'bikeNum' => $bikeNumber,
-                'standId' => self::STAND_ID,
-                'time' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'),
-            ],
-        );
-        self::assertSame(
-            $bikeNumber,
-            $this->client->getContainer()->get(StandRepository::class)->findLastReturnedBikeOnStand(self::STAND_ID),
-        );
+        $result = $this->rentSystem()->returnBike(self::OTHER_USER_ID, $bikeNumber, self::STAND_NAME, '', true);
+        self::assertFalse($result->isError());
     }
 
-    private function restoreBike(int $bikeNumber, array $bike): void
+    private function rentSystem(): RentSystemInterface
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :currentUser, currentStand = :currentStand, currentCode = :currentCode
-             WHERE bikeNum = :bikeNum',
-            $bike + ['bikeNum' => $bikeNumber],
-        );
+        return $this->client->getContainer()->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
+    }
+
+    /**
+     * A service can be replaced only before its first use, and preparing the bikes has already used them.
+     */
+    private function freshContainer(): ContainerInterface
+    {
+        $this->client->getKernel()->shutdown();
+        $this->client->getKernel()->boot();
+
+        return $this->client->getContainer();
     }
 
     private function login(): void
@@ -239,11 +216,11 @@ class ConcurrentRentalTest extends BikeSharingWebTestCase
         );
     }
 
-    private function bike(int $bikeNumber = self::BIKE_NUMBER): array
+    private function bike(): array
     {
         return $this->db->query(
-            'SELECT currentUser, currentStand, currentCode FROM bikes WHERE bikeNum = :bikeNum',
-            ['bikeNum' => $bikeNumber],
+            'SELECT currentUser, currentCode FROM bikes WHERE bikeNum = :bikeNum',
+            ['bikeNum' => self::BIKE_NUMBER],
         )->fetchAssoc();
     }
 

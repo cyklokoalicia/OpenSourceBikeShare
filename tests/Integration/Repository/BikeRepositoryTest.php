@@ -18,27 +18,18 @@ class BikeRepositoryTest extends BikeSharingKernelTestCase
 
     private DbInterface $db;
     private BikeRepository $bikeRepository;
-    private array $originalBike;
 
     protected function setUp(): void
     {
         parent::setUp();
         $this->db = self::getContainer()->get(DbInterface::class);
         $this->bikeRepository = self::getContainer()->get(BikeRepository::class);
-        $this->originalBike = $this->bike();
-        $this->db->query(
-            'UPDATE bikes SET currentUser = NULL, currentStand = :standId WHERE bikeNum = :bikeNum',
-            ['standId' => self::STAND_1, 'bikeNum' => self::BIKE_NUMBER],
-        );
+        $this->bikeRepository->returnToStand(self::BIKE_NUMBER, self::STAND_1);
     }
 
     protected function tearDown(): void
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :currentUser, currentStand = :currentStand, currentCode = :currentCode
-             WHERE bikeNum = :bikeNum',
-            $this->originalBike + ['bikeNum' => self::BIKE_NUMBER],
-        );
+        $this->bikeRepository->returnToStand(self::BIKE_NUMBER, self::STAND_1);
 
         parent::tearDown();
     }
@@ -53,6 +44,7 @@ class BikeRepositoryTest extends BikeSharingKernelTestCase
 
     public function testABikeWithUserZeroCountsAsFree(): void
     {
+        // Old data: the code writes NULL.
         $this->db->query('UPDATE bikes SET currentUser = 0 WHERE bikeNum = :bikeNum', ['bikeNum' => self::BIKE_NUMBER]);
 
         self::assertTrue($this->bikeRepository->assignToUser(self::BIKE_NUMBER, self::USER_ID, '1111', true));
