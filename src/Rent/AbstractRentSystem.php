@@ -105,9 +105,9 @@ abstract class AbstractRentSystem implements RentSystemInterface
                 if ($this->stackWatchEnabled && $isStackViolation) {
                     $stackViolation = new StackWatchViolationEvent(
                         $bikeId,
-                        (int)$userId,
+                        $userId,
                         $stackTopBike,
-                        $stand['standName'] ?? ''
+                        $stand['standName']
                     );
                 }
 
