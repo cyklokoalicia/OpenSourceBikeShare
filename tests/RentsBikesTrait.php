@@ -7,13 +7,12 @@ namespace BikeShare\Test;
 use BikeShare\Rent\DTO\RentSystemResult;
 use BikeShare\Rent\Enum\RentSystemType;
 use BikeShare\Rent\RentSystemFactory;
-use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 
 /**
  * Rents and returns that prepare or restore a test. They must succeed: a test that expects a refusal
  * calls the rent system itself.
  */
-abstract class BikeSharingTestCase extends WebTestCase
+trait RentsBikesTrait
 {
     protected function rentBike(int $userId, int $bikeNumber, bool $force = false): RentSystemResult
     {
