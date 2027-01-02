@@ -32,7 +32,7 @@ class BikeRentalPairingTest extends BikeSharingWebTestCase
         parent::setUp();
         $this->db = $this->client->getContainer()->get(DbInterface::class);
         $this->adminId = $this->login(self::ADMIN_PHONE_NUMBER);
-        $this->returnByApi(true);
+        $this->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, force: true);
         $this->initialHistoryId = (int)$this->db->query(
             'SELECT id FROM history WHERE bikeNum = :bikeNum ORDER BY id DESC LIMIT 1',
             ['bikeNum' => self::BIKE_NUMBER],

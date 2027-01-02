@@ -35,15 +35,15 @@ class RepairedHistoryCreditTest extends BikeSharingWebTestCase
         parent::setUp();
         static::mockTime('2026-09-11 08:00:00');
         $this->login(self::ADMIN_PHONE_NUMBER);
-        $this->post('/api/v1/admin/returns/force', ['standName' => self::STAND_NAME]);
+        $this->returnBike($this->holderId, self::BIKE_NUMBER, self::STAND_NAME, force: true);
         $this->db()->query('DELETE FROM history WHERE bikeNum = :bikeNum', ['bikeNum' => self::BIKE_NUMBER]);
-        $this->post('/api/v1/admin/returns/force', ['standName' => self::STAND_NAME]);
+        $this->returnBike($this->holderId, self::BIKE_NUMBER, self::STAND_NAME, force: true);
     }
 
     protected function tearDown(): void
     {
         $this->login(self::ADMIN_PHONE_NUMBER);
-        $this->post('/api/v1/admin/returns/force', ['standName' => self::STAND_NAME]);
+        $this->returnBike($this->holderId, self::BIKE_NUMBER, self::STAND_NAME, force: true);
         foreach ([self::USER_PHONE_NUMBER, self::ADMIN_PHONE_NUMBER] as $phone) {
             $this->login($phone);
             $this->setCredit(0.0);
