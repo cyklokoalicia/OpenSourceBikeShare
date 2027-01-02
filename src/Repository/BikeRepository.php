@@ -55,7 +55,7 @@ class BikeRepository
 
                 // A concurrent rent assigns the bike before it writes the history row.
                 if ($historyInfo !== null) {
-                    $bike['rentTime'] = date('d/m H:i', strtotime((string) $historyInfo['time']));
+                    $bike['rentTime'] = (new \DateTimeImmutable($historyInfo['time']))->format('d/m H:i');
                 }
             }
         }
@@ -117,7 +117,7 @@ class BikeRepository
 
             // A concurrent rent assigns the bike before it writes the history row.
             if ($historyInfo !== null) {
-                $bike['rentTime'] = date('d/m H:i', strtotime((string) $historyInfo['time']));
+                $bike['rentTime'] = (new \DateTimeImmutable($historyInfo['time']))->format('d/m H:i');
             }
         }
 
