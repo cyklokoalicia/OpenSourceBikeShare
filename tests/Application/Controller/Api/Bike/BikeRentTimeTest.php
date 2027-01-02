@@ -6,45 +6,46 @@ namespace BikeShare\Test\Application\Controller\Api\Bike;
 
 use BikeShare\App\Security\UserProvider;
 use BikeShare\Db\DbInterface;
-use BikeShare\Enum\Action;
+use BikeShare\Rent\Enum\RentSystemType;
+use BikeShare\Rent\RentSystemFactory;
+use BikeShare\Rent\RentSystemInterface;
+use BikeShare\Repository\BikeRepository;
 use BikeShare\Test\Application\BikeSharingWebTestCase;
+use Symfony\Component\Clock\Test\ClockSensitiveTrait;
 use Symfony\Component\HttpFoundation\Request;
 
 class BikeRentTimeTest extends BikeSharingWebTestCase
 {
+    use ClockSensitiveTrait;
+
     private const ADMIN_PHONE_NUMBER = '421951222222';
-    private const ADMIN_ID = 5;
     private const BIKE_NUMBER = 8;
+    private const STAND_NAME = 'STAND1';
 
     private DbInterface $db;
-    private array $originalBike;
+    private RentSystemInterface $rentSystem;
+    private int $adminId;
     private int $initialHistoryId;
 
     protected function setUp(): void
     {
+        $this->setEnvVar('FORCE_STACK', 'false');
+        $this->setEnvVar('WATCHES_STACK', '0');
         parent::setUp();
-        $this->db = $this->client->getContainer()->get(DbInterface::class);
-        $this->originalBike = $this->db->query(
-            'SELECT currentUser, currentStand FROM bikes WHERE bikeNum = :bikeNum',
-            ['bikeNum' => self::BIKE_NUMBER],
-        )->fetchAssoc();
+        $container = $this->client->getContainer();
+        $this->db = $container->get(DbInterface::class);
+        $this->rentSystem = $container->get(RentSystemFactory::class)->getRentSystem(RentSystemType::WEB);
         $this->initialHistoryId = (int)$this->db->query('SELECT MAX(id) AS id FROM history')->fetchAssoc()['id'];
 
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :userId, currentStand = NULL WHERE bikeNum = :bikeNum',
-            ['userId' => self::ADMIN_ID, 'bikeNum' => self::BIKE_NUMBER],
-        );
-        $this->client->loginUser(
-            $this->client->getContainer()->get(UserProvider::class)->loadUserByIdentifier(self::ADMIN_PHONE_NUMBER)
-        );
+        $admin = $container->get(UserProvider::class)->loadUserByIdentifier(self::ADMIN_PHONE_NUMBER);
+        $this->adminId = $admin->getUserId();
+        $this->rentSystem->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, '', true);
+        $this->client->loginUser($admin);
     }
 
     protected function tearDown(): void
     {
-        $this->db->query(
-            'UPDATE bikes SET currentUser = :currentUser, currentStand = :currentStand WHERE bikeNum = :bikeNum',
-            $this->originalBike + ['bikeNum' => self::BIKE_NUMBER],
-        );
+        $this->rentSystem->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME, '', true);
         $this->db->query('DELETE FROM history WHERE id > :id', ['id' => $this->initialHistoryId]);
 
         parent::tearDown();
@@ -52,8 +53,14 @@ class BikeRentTimeTest extends BikeSharingWebTestCase
 
     public function testForcedRentalShowsItsOwnTime(): void
     {
-        $this->addHistory(Action::RENT, '2035-03-04 05:06:00');
-        $this->addHistory(Action::FORCE_RENT, '2035-07-08 09:10:00');
+        static::mockTime('2001-03-04 05:06:00');
+        $this->assertFalse($this->rentSystem->rentBike($this->adminId, self::BIKE_NUMBER)->isError());
+        static::mockTime('2001-03-04 05:16:00');
+        $this->assertFalse(
+            $this->rentSystem->returnBike($this->adminId, self::BIKE_NUMBER, self::STAND_NAME)->isError()
+        );
+        static::mockTime('2001-07-08 09:10:00');
+        $this->assertFalse($this->rentSystem->rentBike($this->adminId, self::BIKE_NUMBER, true)->isError());
 
         $this->assertSame('08/07 09:10', $this->rentTimeInList());
         $this->assertSame('08/07 09:10', $this->rentTimeOfBike());
@@ -61,30 +68,12 @@ class BikeRentTimeTest extends BikeSharingWebTestCase
 
     public function testRentedBikeWithoutARentalRecordHasNoTime(): void
     {
-        $recorded = $this->db->query(
-            'SELECT COUNT(*) AS number FROM history
-             WHERE bikeNum = :bikeNum AND userId = :userId AND action IN (\'RENT\', \'FORCERENT\')',
-            ['bikeNum' => self::BIKE_NUMBER, 'userId' => self::ADMIN_ID],
-        )->fetchAssoc();
-        $this->assertSame(0, (int)$recorded['number']);
+        // The state in the middle of a rent: the bike is assigned, the history row is not written yet.
+        $this->client->getContainer()->get(BikeRepository::class)
+            ->assignToUser(self::BIKE_NUMBER, $this->adminId, '1234');
 
         $this->assertNull($this->rentTimeInList());
         $this->assertNull($this->rentTimeOfBike());
-    }
-
-    private function addHistory(Action $action, string $time): void
-    {
-        $this->db->query(
-            'INSERT INTO history (userId, bikeNum, time, action, parameter)
-             VALUES (:userId, :bikeNum, :time, :action, :parameter)',
-            [
-                'userId' => self::ADMIN_ID,
-                'bikeNum' => self::BIKE_NUMBER,
-                'time' => $time,
-                'action' => $action->value,
-                'parameter' => '1234',
-            ],
-        );
     }
 
     private function rentTimeInList(): ?string
